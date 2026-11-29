@@ -248,10 +248,8 @@ async function executeKlutoSyncJob(jobOpts = {}) {
       klutoSyncStatus.logs.push(`[Sheets Batch Sync] Tidak ada transaksi komisi/produk ditemukan pada rentang ${result.startDate} s/d ${result.endDate}.`);
     }
 
-    // Bersihkan cache gaji di VPS agar HR Hub & slip gaji karyawan langsung terupdate
-    dbCache.salaryCache = {};
-    dbCache.lastSyncedAt = new Date().toISOString();
-    saveDb();
+    // Perbarui cache gaji & riwayat di latar belakang (tanpa mengosongkan cache yang sedang dipakai user)
+    prewarmVpsCaches().catch(() => {});
 
     klutoSyncStatus.lastSuccessDate = result.endDate || result.tanggalISO;
     klutoSyncStatus.lastResultSummary = {
@@ -275,6 +273,49 @@ async function executeKlutoSyncJob(jobOpts = {}) {
     saveKlutoStatus();
   }
 }
+
+// Pre-warm Cache HR Hub & Absensi di latar belakang agar saat halaman dibuka selalu instan (< 0.05 detik)
+let isPrewarming = false;
+async function prewarmVpsCaches() {
+  if (isPrewarming) return;
+  isPrewarming = true;
+  try {
+    const nowJkt = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
+    const curPeriod = `${nowJkt.getFullYear()}-${String(nowJkt.getMonth() + 1).padStart(2, '0')}`;
+    const prevDate = new Date(nowJkt.getFullYear(), nowJkt.getMonth() - 1, 1);
+    const prevPeriod = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+
+    // 1. Pre-warm get_all_history (untuk HR Hub)
+    try {
+      const histRes = await fetch(`${GAS_URL}?action=get_all_history`);
+      const histData = await histRes.json();
+      if (histData && histData.status !== 'error') {
+        dbCache.salaryCache['get_all_history__action=get_all_history'] = histData;
+        saveDb();
+      }
+    } catch (_) {}
+
+    // 2. Pre-warm get_all_salary_data untuk bulan berjalan & bulan lalu
+    for (const per of [curPeriod, prevPeriod]) {
+      try {
+        const salRes = await fetch(`${GAS_URL}?action=get_all_salary_data&periode=${encodeURIComponent(per)}`);
+        const salData = await salRes.json();
+        if (salData && salData.status === 'sukses' && Array.isArray(salData.data)) {
+          dbCache.salaryCache[`all_salary__${per}`] = salData;
+          saveDb();
+        }
+      } catch (_) {}
+    }
+
+    dbCache.lastSyncedAt = new Date().toISOString();
+    saveDb();
+  } finally {
+    isPrewarming = false;
+  }
+}
+
+setTimeout(() => prewarmVpsCaches().catch(() => {}), 3000);
+setInterval(() => prewarmVpsCaches().catch(() => {}), 3 * 60 * 1000);
 
 // Penjadwal Otomatis Berkala (Setiap 30 menit jam 09:00 - 22:30 WIB, dan Sync Final Harian jam 23:00 WIB)
 let lastAutoTriggeredSlot = '';

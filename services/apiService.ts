@@ -268,19 +268,98 @@ export const api = {
       const data = await fetchWithTimeout(`${GAS_URL}?action=get_initial_data${emailParam}&cb=${Date.now()}`, {}, 50000, 2);
       
       if (data && data.status !== "error") {
-         const parsedSop = (data.sop || []).map((item: any) => ({
+        const extractOriginalColumns = (firstRow: any): string[] => {
+          if (!firstRow || typeof firstRow !== 'object') return [];
+          const keys = Object.keys(firstRow).filter((k) => k !== '_colA');
+          const originalKeys: string[] = [];
+          const norm = (s: string) => s.toLowerCase().trim().replace(/[^a-z0-9]/g, '');
+          for (const k of keys) {
+            if (!originalKeys.some((ok) => norm(ok) === norm(k))) {
+              originalKeys.push(k);
+            }
+          }
+          return originalKeys;
+        };
+
+        // Parse SOP (dukung sheet dengan header standar maupun tanpa header)
+        let rawSopList = Array.isArray(data.sop) ? data.sop : [];
+        if (rawSopList.length > 0) {
+          const firstSop = rawSopList[0];
+          const hasSopHeaders =
+            'judul' in firstSop || 'title' in firstSop || 'judul_sop' in firstSop || 'nama_sop' in firstSop;
+          if (!hasSopHeaders) {
+            const origCols = extractOriginalColumns(firstSop);
+            if (origCols.length >= 4) {
+              const titleIdx = origCols[0] === '' || /^\d+$/.test(origCols[0]) ? 1 : 0;
+              const catIdx = titleIdx + 1;
+              const stepsIdx = titleIdx + 2;
+              const tipsIdx = titleIdx + 3;
+              const reconstructedSop: any[] = [
+                {
+                  id: 'sop_0',
+                  judul: origCols[titleIdx] || 'SOP',
+                  kategori: origCols[catIdx] || 'Umum',
+                  langkah: origCols[stepsIdx] || '',
+                  tips: origCols[tipsIdx] || ''
+                }
+              ];
+              rawSopList.forEach((row: any, idx: number) => {
+                reconstructedSop.push({
+                  id: `sop_${idx + 1}`,
+                  judul: row[origCols[titleIdx]] || '',
+                  kategori: row[origCols[catIdx]] || 'Umum',
+                  langkah: row[origCols[stepsIdx]] || '',
+                  tips: row[origCols[tipsIdx]] || ''
+                });
+              });
+              rawSopList = reconstructedSop.filter((s) => s.judul && s.langkah);
+            }
+          }
+        }
+
+        const parsedSop = rawSopList.map((item: any) => ({
           ...item,
           id: item.id || Math.random().toString(36).substr(2, 9),
-          // Mapping variasi nama kolom untuk SOP
           title: item.judul || item.title || item.judul_sop || item.nama_sop || "Tanpa Judul",
           category: item.kategori || item.category || item.divisi || "Umum",
           steps: typeof item.langkah === 'string' ? item.langkah.split('\n') : (typeof item.steps === 'string' ? item.steps.split('\n') : (item.steps || [])),
           tips: item.tips || item.catatan || ""
         }));
 
-        // Parse daftar materi dengan mapping yang lebih kuat
-        const parsedMateriList = Array.isArray(data.materiList) ? data.materiList.map((m: any) => ({
-          judul: m.judul || m.title || m.judul_materi || m.nama_materi || m.topik || "Materi Tanpa Judul",
+        // Parse daftar Materi (dukung sheet dengan header standar maupun tanpa header dimana baris 1 menjadi key)
+        let rawMateriList = Array.isArray(data.materiList) ? data.materiList : [];
+        if (rawMateriList.length > 0) {
+          const firstMat = rawMateriList[0];
+          const hasMateriHeaders =
+            ('judul' in firstMat || 'title' in firstMat || 'judul_materi' in firstMat || 'topik' in firstMat) &&
+            ('isi' in firstMat || 'content' in firstMat || 'isi_materi' in firstMat || 'konten' in firstMat);
+
+          if (!hasMateriHeaders) {
+            const origCols = extractOriginalColumns(firstMat);
+            if (origCols.length >= 4) {
+              const reconstructedMateri: any[] = [
+                {
+                  judul: origCols[0],
+                  sub_judul: origCols[1],
+                  bab: origCols[2],
+                  isi: origCols[3]
+                }
+              ];
+              rawMateriList.forEach((row: any) => {
+                reconstructedMateri.push({
+                  judul: row[origCols[0]] || origCols[0],
+                  sub_judul: row[origCols[1]] || origCols[1],
+                  bab: row[origCols[2]] || '',
+                  isi: row[origCols[3]] || ''
+                });
+              });
+              rawMateriList = reconstructedMateri.filter((m) => m.isi || m.bab);
+            }
+          }
+        }
+
+        const parsedMateriList = rawMateriList.length > 0 ? rawMateriList.map((m: any) => ({
+          judul: m.judul || m.title || m.judul_materi || m.nama_materi || m.topik || "Materi Edukasi",
           sub_judul: m.sub_judul || m.subjudul || m.subtitle || m.keterangan || "", 
           bab: m.bab || m.chapter || m.kategori || "Edukasi",
           isi: m.isi || m.content || m.isi_materi || m.konten || m.materi || ""
@@ -289,7 +368,7 @@ export const api = {
           sub_judul: data.materi.sub_judul, 
           bab: data.materi.bab,
           isi: data.materi.isi
-        }] : []);
+        }] : [MOCK_MATERI]);
 
         // Parse tugasDef untuk menangani Google Sheet tanpa header (dimana baris pertama data menjadi header)
         let parsedTugasDef = data.tugasDef || MOCK_TASKS;
@@ -555,10 +634,14 @@ export const api = {
       const res = await fetchWithTimeout(url, {}, 50000, 1);
       if (res && res.status === 'sukses' && Array.isArray(res.data)) {
         const hasAnyImportKomisi = res.data.some(
-          (d: any) => Array.isArray(d.import_komisi) && d.import_komisi.length > 0
+          (d: any) =>
+            (Array.isArray(d.import_komisi) && d.import_komisi.length > 0) ||
+            Number(d.total_omset_layanan || 0) > 0 ||
+            Number(d.total_komisi || 0) > 0
         );
-        // Jika sheet uji coba (TES VPS) belum mengembalikan array import_komisi, tarik & gabungkan dari BACKUP_GAS_URL
-        if (!hasAnyImportKomisi && BACKUP_GAS_URL && !url.includes(BACKUP_GAS_URL)) {
+        // Hanya tarik dari BACKUP_GAS_URL jika tidak lewat VPS dan primary benar-benar kosong
+        const isVpsEndpoint = GAS_URL.startsWith('/absen/') || GAS_URL.startsWith('/api/');
+        if (!isVpsEndpoint && !hasAnyImportKomisi && BACKUP_GAS_URL && !url.includes(BACKUP_GAS_URL)) {
           try {
             const bRes = await fetchWithTimeout(
               `${BACKUP_GAS_URL}?action=get_all_salary_data&periode=${encodeURIComponent(periode)}&cb=${Date.now()}`,

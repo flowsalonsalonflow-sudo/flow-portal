@@ -45,94 +45,40 @@ export const Dashboard: React.FC<DashboardProps> = ({
   ========================== */
   useEffect(() => {
     const loadAssets = async () => {
-      try {
-        const targetBg =
-          bgUrl ||
-          'https://flowsalon.id/background/boat-1.jpg';
+      const targetBg = bgUrl || 'https://flowsalon.id/background/boat-1.jpg';
 
-        // Reset state agar isAssetsReady false sementara loading
-        setBgBase64(null);
-        setBgBlurredBase64(null);
+      const fetchImageAsDataUrl = async (rawUrl: string, outputType = 'jpg'): Promise<string | null> => {
+        const candidates = [
+          `https://wsrv.nl/?url=${encodeURIComponent(rawUrl)}&output=${outputType}&w=1080&q=85`,
+          rawUrl
+        ];
+        for (const candidate of candidates) {
+          try {
+            const res = await fetch(candidate, { mode: 'cors' });
+            if (!res.ok) continue;
+            const blob = await res.blob();
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onloadend = () => resolve(reader.result as string);
+              reader.onerror = reject;
+              reader.readAsDataURL(blob);
+            });
+            if (dataUrl) return dataUrl;
+          } catch (_) {}
+        }
+        return null;
+      };
 
-        const res = await fetch(
-          `https://wsrv.nl/?url=${encodeURIComponent(targetBg)}&output=jpg&w=1080&q=80`
-        );
+      const bgData = await fetchImageAsDataUrl(targetBg, 'jpg');
+      if (bgData) {
+        setBgBase64(bgData);
+        setBgBlurredBase64(bgData);
+      }
 
-        const blob = await res.blob();
-        const objectUrl =
-          URL.createObjectURL(blob);
-
-        const img = new Image();
-
-        img.onload = () => {
-          // NORMAL BG
-          const c =
-            document.createElement('canvas');
-
-          c.width = img.width;
-          c.height = img.height;
-
-          const ctx =
-            c.getContext('2d')!;
-
-          ctx.drawImage(img, 0, 0);
-
-          setBgBase64(
-            c.toDataURL(
-              'image/jpeg',
-              0.85
-            )
-          );
-
-          // BLUR BG
-          const b =
-            document.createElement('canvas');
-
-          b.width = img.width;
-          b.height = img.height;
-
-          const bctx =
-            b.getContext('2d')!;
-
-          bctx.filter =
-            'blur(20px) saturate(160%) brightness(1.05)';
-
-          bctx.drawImage(img, 0, 0);
-
-          setBgBlurredBase64(
-            b.toDataURL(
-              'image/jpeg',
-              0.92
-            )
-          );
-
-          URL.revokeObjectURL(
-            objectUrl
-          );
-        };
-
-        img.src = objectUrl;
-
-        // LOGO
-        const lres = await fetch(
-          `https://wsrv.nl/?url=${encodeURIComponent('https://flowsalon.id/absenku/logo.png')}&output=png`
-        );
-
-        const lblob =
-          await lres.blob();
-
-        const reader =
-          new FileReader();
-
-        reader.onloadend = () =>
-          setLogoBase64(
-            reader.result as string
-          );
-
-        reader.readAsDataURL(
-          lblob
-        );
-      } catch (e) {}
+      const logoData = await fetchImageAsDataUrl('https://flowsalon.id/absenku/logo.png', 'png');
+      if (logoData) {
+        setLogoBase64(logoData);
+      }
     };
 
     loadAssets();
@@ -166,84 +112,193 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   const quoteText =
     currentQuote?.pesan ||
+    currentQuote?.Pesan ||
     currentQuote?.quote ||
+    currentQuote?._colA ||
     '';
 
   const quoteName =
     currentQuote?.nama ||
+    currentQuote?.Nama ||
     '';
 
   const quoteRole =
     currentQuote?.jabatan ||
+    currentQuote?.Jabatan ||
     '';
 
   /* ==========================
-     DOWNLOAD
+     DOWNLOAD (Direct Canvas Story Generator 1080x1920)
   ========================== */
-  const handleDownload =
-    async () => {
-      if (
-        isDownloading ||
-        !isAssetsReady ||
-        !quoteRef.current
-      )
-        return;
+  const renderQuoteToCanvasDataUrl = async (): Promise<string> => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1080;
+    canvas.height = 1920;
+    const ctx = canvas.getContext('2d')!;
 
-      try {
-        setIsDownloading(true);
+    // 1. Background image or gradient fallback
+    const loadImg = (src: string): Promise<HTMLImageElement | null> =>
+      new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = src;
+      });
 
-        // Tunggu sedikit lebih lama agar rendering benar-benar stabil (iOS Safari fix)
-        await new Promise((r) => setTimeout(r, 1500));
+    ctx.fillStyle = '#090d16';
+    ctx.fillRect(0, 0, 1080, 1920);
 
-        // Gunakan toJpeg untuk ukuran file yang lebih ramah memory mobile
-        // Panggil pertama kali untuk memicu load asset ke DOM clone
-        await htmlToImage.toJpeg(quoteRef.current, {
-          cacheBust: true,
-          pixelRatio: 1.5,
-          quality: 0.9,
-          backgroundColor: '#000000',
-          width: 1080,
-          height: 1920,
-          style: {
-            transform: 'scale(1)',
-            opacity: '1',
-            visibility: 'visible',
-          },
-        });
-
-        // Panggil kedua kali untuk hasil akhir yang pasti lengkap dengan gambar background
-        const dataUrl = await htmlToImage.toJpeg(quoteRef.current, {
-          cacheBust: true,
-          pixelRatio: 1.5,
-          quality: 0.9,
-          backgroundColor: '#000000',
-          width: 1080,
-          height: 1920,
-          style: {
-            transform: 'scale(1)',
-            opacity: '1',
-            visibility: 'visible',
-          },
-        });
-
-        if (!dataUrl) throw new Error("Gagal generate gambar");
-
-        const link = document.createElement('a');
-        link.href = dataUrl;
-        link.download = `quote-${Date.now()}.png`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      } catch (e) {
-        alert(
-          'Gagal download'
-        );
-      } finally {
-        setIsDownloading(
-          false
-        );
+    if (bgBase64) {
+      const bgImg = await loadImg(bgBase64);
+      if (bgImg) {
+        const scale = Math.max(1080 / bgImg.width, 1920 / bgImg.height);
+        const w = bgImg.width * scale;
+        const h = bgImg.height * scale;
+        ctx.drawImage(bgImg, (1080 - w) / 2, (1920 - h) / 2, w, h);
       }
-    };
+    }
+
+    // 2. Dark overlay
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
+    ctx.fillRect(0, 0, 1080, 1920);
+
+    // 3. Header: QUOTE OF THE DAY + line + dots
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 24px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
+    ctx.fillText('QUOTE OF THE DAY', 160, 200);
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(445, 192);
+    ctx.lineTo(880, 192);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(900, 192, 5, 0, Math.PI * 2);
+    ctx.arc(920, 192, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 4. Wrap Quote Text
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'italic 600 42px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
+    const maxWidth = 760;
+    const lineHeight = 68;
+    const paragraphs = String(quoteText || '').split('\n');
+    const lines: string[] = [];
+
+    for (const para of paragraphs) {
+      const words = para.split(/\s+/).filter(Boolean);
+      if (words.length === 0) {
+        lines.push('');
+        continue;
+      }
+      let currentLine = words[0];
+      for (let i = 1; i < words.length; i++) {
+        const testLine = currentLine + ' ' + words[i];
+        if (ctx.measureText(testLine).width > maxWidth) {
+          lines.push(currentLine);
+          currentLine = words[i];
+        } else {
+          currentLine = testLine;
+        }
+      }
+      lines.push(currentLine);
+    }
+
+    const totalTextHeight = lines.length * lineHeight;
+    let startY = Math.max(380, Math.min(820, 880 - totalTextHeight / 2));
+
+    for (const line of lines) {
+      ctx.fillText(line, 160, startY);
+      startY += lineHeight;
+    }
+
+    // 5. Divider line
+    const dividerY = startY + 50;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(160, dividerY);
+    ctx.lineTo(920, dividerY);
+    ctx.stroke();
+
+    // 6. Author Name & Role
+    const authorY = dividerY + 85;
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 34px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
+    ctx.fillText(quoteName || 'Flow Salon', 160, authorY);
+
+    ctx.fillStyle = '#6ee7b7';
+    ctx.font = 'bold 20px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
+    ctx.fillText(String(quoteRole || '').toUpperCase(), 160, authorY + 40);
+
+    // 7. Footer: coordinates + line + logo
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.font = '500 22px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
+    ctx.fillText(`8° 41' 43" S, 115° 11' 36" E`, 160, 1740);
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+    ctx.beginPath();
+    ctx.moveTo(470, 1732);
+    ctx.lineTo(810, 1732);
+    ctx.stroke();
+
+    if (logoBase64) {
+      const logoImg = await loadImg(logoBase64);
+      if (logoImg) {
+        const lw = 95;
+        const lh = (logoImg.height / logoImg.width) * lw;
+        ctx.drawImage(logoImg, 830, 1732 - lh / 2, lw, lh);
+      }
+    }
+
+    return canvas.toDataURL('image/jpeg', 0.92);
+  };
+
+  const handleDownload = async () => {
+    if (isDownloading || !quoteText) return;
+
+    try {
+      setIsDownloading(true);
+      let dataUrl = '';
+
+      // Prioritaskan Direct HTML5 Canvas agar 100% cepat dan bebas bug Safari/Chrome clone node
+      try {
+        dataUrl = await renderQuoteToCanvasDataUrl();
+      } catch (_) {}
+
+      if (!dataUrl && quoteRef.current) {
+        dataUrl = await htmlToImage.toJpeg(quoteRef.current, {
+          cacheBust: true,
+          pixelRatio: 1.5,
+          quality: 0.9,
+          backgroundColor: '#000000',
+          width: 1080,
+          height: 1920,
+          style: {
+            transform: 'scale(1)',
+            opacity: '1',
+            visibility: 'visible',
+          },
+        });
+      }
+
+      if (!dataUrl) throw new Error('Gagal membuat gambar quote');
+
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = `flow-quote-${Date.now()}.jpg`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (e) {
+      alert('Gagal mengunduh gambar quote. Silakan coba lagi.');
+    } finally {
+      setIsDownloading(false);
+    }
+  };
 
   const menuItems = [
     {
@@ -435,7 +490,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
           onClick={handleDownload}
           disabled={
             isDownloading ||
-            !isAssetsReady ||
             !quoteText
           }
           className="flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold uppercase tracking-widest bg-white/10 hover:bg-white/20 border border-white/20 backdrop-blur-md shadow-lg active:scale-95 transition-all"

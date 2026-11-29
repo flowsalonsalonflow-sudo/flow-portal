@@ -12,6 +12,7 @@ import { HRHub } from './pages/HRHub';
 import { Login } from './pages/Login';
 import { Layout } from './components/Layout';
 import { User, canAccessHRHub } from './types';
+import { MOCK_MATERI } from './constants';
 import { api } from './services/apiService';
 import { safeSetItem, safeGetItem, safeRemoveItem } from './services/storageHelper';
 
@@ -218,11 +219,10 @@ const App: React.FC = () => {
   };
 
   const handleAttendanceSuccess = () => {
-    if (materiOfTheDay) {
-      setShowMateri(true);
-    } else {
-      setCurrentPage(Page.Dashboard);
+    if (!materiOfTheDay && dynamicData?.materiList?.length > 0) {
+      setMateriOfTheDay(dynamicData.materiList[0]);
     }
+    setShowMateri(true);
   };
 
   if (!user) return <Login onLogin={handleLogin} />;
@@ -256,7 +256,8 @@ const App: React.FC = () => {
     }
   };
 
-  const cleanJudul = (materiOfTheDay?.judul || "Pelajaran Hari Ini").replace(/Modul\s*:\s*/gi, "");
+  const activeMateri = (materiOfTheDay && materiOfTheDay.isi) ? materiOfTheDay : (dynamicData?.materiList?.[0] || MOCK_MATERI);
+  const cleanJudul = (activeMateri?.judul || "Pelajaran Hari Ini").replace(/Modul\s*:\s*/gi, "");
 
   return (
     <div className="min-h-screen bg-transparent">
@@ -293,17 +294,17 @@ const App: React.FC = () => {
                   <h3 className="text-3xl font-medium text-white leading-tight">
                     {toTitleCase(cleanJudul)}
                   </h3>
-                  <p className="text-sm text-emerald-glow font-medium mt-3">{materiOfTheDay?.sub_judul}</p>
+                  <p className="text-sm text-emerald-glow font-medium mt-3">{activeMateri?.sub_judul}</p>
                 </div>
                 
                 <div className="p-10 space-y-8">
                   <div className="inline-flex items-center gap-3 px-4 py-1.5 rounded-full bg-emerald-400/10 border border-emerald-400/20">
                     <span className="text-emerald-glow text-xs font-medium">
-                      {materiOfTheDay?.bab || "Edukasi"}
+                      {activeMateri?.bab || "Edukasi"}
                     </span>
                   </div>
                   <div className="text-lg leading-relaxed text-white font-normal whitespace-pre-line">
-                    {materiOfTheDay?.isi}
+                    {activeMateri?.isi}
                   </div>
                 </div>
               </div>

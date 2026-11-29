@@ -2025,7 +2025,12 @@ function getSheetData(name) {
 
   // Find the first row that contains typical header keywords
   let headerRowIndex = 0;
-  const headerKeywords = ["tanggal", "nama", "pegawai", "karyawan", "produk", "sku", "email", "waktu", "periode", "nominal", "komisi", "kasbon", "point"];
+  const headerKeywords = [
+    "tanggal", "nama", "pegawai", "karyawan", "produk", "sku", "email", "waktu",
+    "periode", "nominal", "komisi", "kasbon", "point", "judul", "sub_judul", "bab",
+    "isi", "kategori", "langkah", "tips", "jabatan", "jenis", "tugas", "pesan",
+    "cabang", "latitude", "longitude", "radius", "shift", "keterangan"
+  ];
   
   while (headerRowIndex < values.length) {
     const row = values[headerRowIndex];

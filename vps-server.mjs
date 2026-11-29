@@ -16,6 +16,7 @@
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { exec } from 'child_process';
 import { fileURLToPath } from 'url';
 import { runKlutoSync } from './kluto-bot.mjs';
@@ -72,12 +73,15 @@ if (fs.existsSync(DB_FILE)) {
   }
 }
 
+let saveDbTimer = null;
 function saveDb() {
-  try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(dbCache, null, 2), 'utf8');
-  } catch (e) {
-    console.error('Gagal menyimpan db.json:', e.message);
-  }
+  if (saveDbTimer) clearTimeout(saveDbTimer);
+  saveDbTimer = setTimeout(() => {
+    saveDbTimer = null;
+    fs.promises.writeFile(DB_FILE, JSON.stringify(dbCache), 'utf8').catch((e) => {
+      console.error('Gagal menyimpan db.json:', e.message);
+    });
+  }, 500);
 }
 
 let klutoSyncStatus = {
@@ -316,6 +320,20 @@ function slimAllHistoryPayload(raw) {
     employees: slimEmployees,
     history: slimHistory
   };
+}
+
+// Segera kompres cache get_all_history yang sudah terlanjur berukuran 67MB di db.json saat startup
+if (dbCache && dbCache.salaryCache) {
+  let didSlimStartup = false;
+  for (const k of Object.keys(dbCache.salaryCache)) {
+    if (k.startsWith('get_all_history') && Array.isArray(dbCache.salaryCache[k]?.history)) {
+      dbCache.salaryCache[k] = slimAllHistoryPayload(dbCache.salaryCache[k]);
+      didSlimStartup = true;
+    }
+  }
+  if (didSlimStartup) {
+    saveDb();
+  }
 }
 
 // Pre-warm Cache HR Hub & Absensi di latar belakang agar saat halaman dibuka selalu instan (< 0.05 detik)

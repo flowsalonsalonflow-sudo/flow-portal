@@ -46,3 +46,12 @@ export interface MateriItem {
   bab: string;
   isi: string;
 }
+
+export const canAccessHRHub = (user?: User | null): boolean => {
+  if (!user || !user.jabatan) return false;
+  const roles = user.jabatan
+    .split(',')
+    .map((r) => r.trim().toLowerCase().replace(/\s+/g, '-'));
+  return roles.includes('hr-hub');
+};
+

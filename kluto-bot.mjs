@@ -547,26 +547,26 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
 
   runKlutoSync({
     startDateStr: argStart,
-    endDateStr: argEnd,
-    onDayResult: async (dayRes) => {
-      if (gasUrl) {
-        console.log(`Mengirim hasil tarikan Kluto tanggal ${dayRes.tanggalISO} ke Google Sheets...`);
+    endDateStr: argEnd
+  })
+    .then(async (result) => {
+      if (gasUrl && (result.importKomisi.length > 0 || result.transaksiProd.length > 0)) {
+        console.log(`Mengirim Batch hasil tarikan Kluto (${result.startDate} s/d ${result.endDate}) ke Google Sheets...`);
         const resp = await fetch(gasUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({
             api: 'sync_pos_kluto',
-            tanggal: dayRes.tanggal,
-            tanggalISO: dayRes.tanggalISO,
-            importKomisi: dayRes.importKomisi,
-            transaksiProd: dayRes.transaksiProd
+            tanggal: result.tanggal,
+            tanggalISO: result.endDate || result.tanggalISO,
+            startDate: result.startDate,
+            endDate: result.endDate,
+            importKomisi: result.importKomisi,
+            transaksiProd: result.transaksiProd
           })
         });
-        console.log(`Respon Google Sheets (${dayRes.tanggalISO}):`, await resp.text());
+        console.log(`Respon Google Sheets (${result.startDate} s/d ${result.endDate}):`, await resp.text());
       }
-    }
-  })
-    .then(() => {
       process.exit(0);
     })
     .catch((err) => {

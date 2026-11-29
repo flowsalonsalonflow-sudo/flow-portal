@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Page } from '../App';
-import { User } from '../types';
+import { User, canAccessHRHub } from '../types';
 import { QuoteIcon } from '../components/Icons';
 import * as htmlToImage from 'html-to-image';
 
@@ -291,14 +291,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
       image:
         'https://flowsalon.id/absenku/tips.png'
     },
-    {
-      label:
-        'HR Hub',
-      page:
-        Page.HRHub,
-      image:
-        'https://flowsalon.id/absenku/gaji.png'
-    },
+    ...(canAccessHRHub(user)
+      ? [
+          {
+            label: 'HR Hub',
+            page: Page.HRHub,
+            image: 'https://flowsalon.id/absenku/gaji.png'
+          }
+        ]
+      : []),
     {
       label:
         'Setting',

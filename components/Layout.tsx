@@ -1,7 +1,6 @@
-
 import React from 'react';
 import { Page } from '../App';
-import { User } from '../types';
+import { User, canAccessHRHub } from '../types';
 import { HomeIcon, BriefcaseIcon, CalendarIcon, CheckCircleIcon, BookOpenIcon, WalletIcon, SettingsIcon, LogoutIcon, ChevronLeftIcon } from './Icons';
 
 interface LayoutProps {
@@ -15,6 +14,7 @@ interface LayoutProps {
 }
 
 export const Layout: React.FC<LayoutProps> = ({ children, activePage, user, onNavigate, onLogout, isFocusMode = false, onBack }) => {
+  const showHRHub = canAccessHRHub(user);
   return (
     <div className={`flex flex-col min-h-screen ${isFocusMode ? 'md:pl-0' : 'md:pl-64'}`}>
       {/* SIDEBAR - Desktop */}
@@ -28,7 +28,9 @@ export const Layout: React.FC<LayoutProps> = ({ children, activePage, user, onNa
             <NavItem active={activePage === Page.Checklist} onClick={() => onNavigate(Page.Checklist)} icon={<CheckCircleIcon />} label="Tugas" />
             <NavItem active={activePage === Page.Knowledge} onClick={() => onNavigate(Page.Knowledge)} icon={<BookOpenIcon />} label="SOP" />
             <NavItem active={activePage === Page.Salary} onClick={() => onNavigate(Page.Salary)} icon={<WalletIcon />} label="Gaji" />
-            <NavItem active={activePage === Page.HRHub} onClick={() => onNavigate(Page.HRHub)} icon={<BriefcaseIcon />} label="HR Hub" />
+            {showHRHub && (
+              <NavItem active={activePage === Page.HRHub} onClick={() => onNavigate(Page.HRHub)} icon={<BriefcaseIcon />} label="HR Hub" />
+            )}
             <NavItem active={activePage === Page.Settings} onClick={() => onNavigate(Page.Settings)} icon={<SettingsIcon />} label="Setting" />
           </nav>
           <div className="p-6">

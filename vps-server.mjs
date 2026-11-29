@@ -167,7 +167,7 @@ async function flushBackgroundGasQueue() {
 
 setInterval(flushBackgroundGasQueue, 15000);
 
-// Fungsi menjalankan Robot Kluto POS (1 tanggal atau Rentang Tanggal) & mengirim ke Google Sheets per hari
+// Fungsi menjalankan Robot Kluto POS (1 tanggal atau Rentang Tanggal) & mengirim ke Google Sheets dalam 1x Batch Write
 async function executeKlutoSyncJob(jobOpts = {}) {
   if (klutoSyncStatus.isRunning) {
     return { status: 'error', message: 'Robot Kluto sedang berjalan.' };
@@ -178,8 +178,8 @@ async function executeKlutoSyncJob(jobOpts = {}) {
 
   klutoSyncStatus.isRunning = true;
   klutoSyncStatus.lastRunAt = new Date().toISOString();
-  klutoSyncStatus.startDate = startStr || 'Hari Ini/Kemarin';
-  klutoSyncStatus.endDate = endStr || startStr || 'Hari Ini/Kemarin';
+  klutoSyncStatus.startDate = startStr || 'Hari Ini';
+  klutoSyncStatus.endDate = endStr || startStr || 'Hari Ini';
   klutoSyncStatus.currentDayIndex = 0;
   klutoSyncStatus.totalDays = 0;
   klutoSyncStatus.currentDateISO = null;
@@ -207,38 +207,51 @@ async function executeKlutoSyncJob(jobOpts = {}) {
         klutoSyncStatus.currentDateISO = prog.currentDateISO;
         klutoSyncStatus.currentDateDisplay = prog.currentDateDisplay;
         saveKlutoStatus();
-      },
-      onDayResult: async (dayRes) => {
-        // Segera kirim hasil hari tersebut ke Google Sheets (Anti-Double aktif di backend_script.gs)
-        const gasResp = await fetch(GAS_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            api: 'sync_pos_kluto',
-            tanggal: dayRes.tanggal,
-            tanggalISO: dayRes.tanggalISO,
-            importKomisi: dayRes.importKomisi,
-            transaksiProd: dayRes.transaksiProd
-          })
-        });
-        const gasJson = await gasResp.json().catch(() => ({}));
-        lastGasResponse = gasJson;
-
-        klutoSyncStatus.totalKomisiSaved += dayRes.importKomisi.length;
-        klutoSyncStatus.totalProdukSaved += dayRes.transaksiProd.length;
-        klutoSyncStatus.lastSuccessDate = dayRes.tanggalISO;
-
-        const syncLogMsg = `[Sheets Sync ${dayRes.tanggalISO}] Tersimpan ${dayRes.importKomisi.length} baris Komisi & ${dayRes.transaksiProd.length} baris Produk (Anti-Double: ${gasJson.removedDuplicateKomisi || 0} ditimpa).`;
-        klutoSyncStatus.logs.push(syncLogMsg);
-        if (klutoSyncStatus.logs.length > 150) klutoSyncStatus.logs.shift();
-
-        // Bersihkan cache gaji di VPS setiap 1 hari selesai agar HR Hub langsung terupdate
-        dbCache.salaryCache = {};
-        dbCache.lastSyncedAt = new Date().toISOString();
-        saveDb();
-        saveKlutoStatus();
       }
     });
+
+    // Kirim seluruh hasil tarikan rentang tanggal ke Google Sheets dalam 1x Batch Write (bebas timeout / anti terlewat)
+    if (result.importKomisi.length > 0 || result.transaksiProd.length > 0) {
+      const batchLog = `[Sheets Batch Sync] Mengirim total ${result.importKomisi.length} baris Komisi & ${result.transaksiProd.length} baris Produk (${result.totalDays} hari: ${result.startDate} s/d ${result.endDate}) dalam 1x simpan...`;
+      klutoSyncStatus.logs.push(batchLog);
+      if (klutoSyncStatus.logs.length > 150) klutoSyncStatus.logs.shift();
+      saveKlutoStatus();
+
+      const gasResp = await fetch(GAS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          api: 'sync_pos_kluto',
+          tanggal: result.tanggal,
+          tanggalISO: result.endDate || result.tanggalISO,
+          startDate: result.startDate,
+          endDate: result.endDate,
+          importKomisi: result.importKomisi,
+          transaksiProd: result.transaksiProd
+        })
+      });
+      const gasJson = await gasResp.json().catch(() => ({}));
+      lastGasResponse = gasJson;
+
+      if (gasJson && gasJson.status === 'error') {
+        throw new Error(`Google Sheets Error: ${gasJson.message || 'Gagal menyimpan ke Sheets'}`);
+      }
+
+      klutoSyncStatus.totalKomisiSaved = result.importKomisi.length;
+      klutoSyncStatus.totalProdukSaved = result.transaksiProd.length;
+      klutoSyncStatus.lastSuccessDate = result.endDate || result.tanggalISO;
+
+      const doneLog = `[Sheets Batch Sync Selesai] Tersimpan ${gasJson.addedKomisi ?? result.importKomisi.length} baris Komisi & ${gasJson.addedProduk ?? result.transaksiProd.length} baris Produk (Anti-Double: ${gasJson.removedDuplicateKomisi || 0} dikoreksi/ditimpa).`;
+      klutoSyncStatus.logs.push(doneLog);
+      if (klutoSyncStatus.logs.length > 150) klutoSyncStatus.logs.shift();
+    } else {
+      klutoSyncStatus.logs.push(`[Sheets Batch Sync] Tidak ada transaksi komisi/produk ditemukan pada rentang ${result.startDate} s/d ${result.endDate}.`);
+    }
+
+    // Bersihkan cache gaji di VPS agar HR Hub & slip gaji karyawan langsung terupdate
+    dbCache.salaryCache = {};
+    dbCache.lastSyncedAt = new Date().toISOString();
+    saveDb();
 
     klutoSyncStatus.lastSuccessDate = result.endDate || result.tanggalISO;
     klutoSyncStatus.lastResultSummary = {
@@ -263,18 +276,29 @@ async function executeKlutoSyncJob(jobOpts = {}) {
   }
 }
 
-// Penjadwal Otomatis Tengah Malam (Setiap jam 00:05 WIB)
-let lastAutoTriggeredDate = '';
+// Penjadwal Otomatis Berkala (Setiap 30 menit jam 09:00 - 22:30 WIB, dan Sync Final Harian jam 23:00 WIB)
+let lastAutoTriggeredSlot = '';
 setInterval(() => {
   const nowJakarta = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
   const hh = nowJakarta.getHours();
   const mm = nowJakarta.getMinutes();
   const todayKey = `${nowJakarta.getFullYear()}-${String(nowJakarta.getMonth() + 1).padStart(2, '0')}-${String(nowJakarta.getDate()).padStart(2, '0')}`;
 
-  if (hh === 0 && mm >= 5 && mm <= 10 && lastAutoTriggeredDate !== todayKey) {
-    lastAutoTriggeredDate = todayKey;
-    console.log(`[AUTO-CRON 00:05 WIB] Menjalankan Robot POS Kluto otomatis...`);
-    executeKlutoSyncJob().catch((e) => console.error('Auto-cron Kluto error:', e));
+  // Jalankan pada menit 00-04 dan 30-34 dari jam 09:00 pagi s/d 22:30 malam, serta Sync Final Malam pada jam 23:00 WIB
+  const isHalfHourSlot = hh >= 9 && hh <= 22 && ((mm >= 0 && mm <= 4) || (mm >= 30 && mm <= 34));
+  const isFinalNightSlot = hh === 23 && mm >= 0 && mm <= 5;
+
+  if (isHalfHourSlot || isFinalNightSlot) {
+    const slotLabel = mm < 30 ? '00' : '30';
+    const slotKey = `${todayKey}_${String(hh).padStart(2, '0')}:${slotLabel}`;
+    if (lastAutoTriggeredSlot !== slotKey && !klutoSyncStatus.isRunning) {
+      lastAutoTriggeredSlot = slotKey;
+      const modeLabel = isFinalNightSlot ? 'SYNC FINAL MALAM 23:00 WIB' : `AUTO-SYNC ${String(hh).padStart(2, '0')}:${slotLabel} WIB`;
+      console.log(`[${modeLabel}] Menjalankan Robot POS Kluto otomatis untuk tanggal ${todayKey}...`);
+      executeKlutoSyncJob({ startDate: todayKey, endDate: todayKey }).catch((e) =>
+        console.error('Auto-cron Kluto error:', e)
+      );
+    }
   }
 }, 30000);
 

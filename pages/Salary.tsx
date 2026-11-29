@@ -18,6 +18,9 @@ interface SalaryProps {
   onToggleFocus?: (focus: boolean) => void;
 }
 
+const salaryPageMemCache: Record<string, any> = {};
+const salaryHistoryMemCache: Record<string, any[]> = {};
+
 export const Salary: React.FC<SalaryProps> = ({
   user,
   joinDate,
@@ -43,7 +46,15 @@ export const Salary: React.FC<SalaryProps> = ({
     }
     return [current];
   });
-  const [attendanceHistory, setAttendanceHistory] = useState<any[]>([]);
+  const [attendanceHistory, setAttendanceHistory] = useState<any[]>(() => {
+    const em = (user?.email || "").toLowerCase().trim();
+    if (em && salaryHistoryMemCache[em]) return salaryHistoryMemCache[em];
+    try {
+      const saved = localStorage.getItem(`flow_history_${user?.email}`);
+      if (saved) return JSON.parse(saved);
+    } catch (_) {}
+    return [];
+  });
   const [isFetchingMonths, setIsFetchingMonths] = useState(false);
   const [showPointModal, setShowPointModal] = useState(false);
   const [showCommissionModal, setShowCommissionModal] = useState(false);
@@ -272,7 +283,21 @@ export const Salary: React.FC<SalaryProps> = ({
     }
   }, [selectedPeriod, periode]);
 
-  const [salaryData, setSalaryData] = useState({
+  const getCachedSalaryForPeriod = (em: string, per: string) => {
+    const key = `${em.toLowerCase().trim()}__${per}`;
+    if (salaryPageMemCache[key]) return salaryPageMemCache[key];
+    try {
+      const raw = localStorage.getItem(`flow_salary_view_${key}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        salaryPageMemCache[key] = parsed;
+        return parsed;
+      }
+    } catch (_) {}
+    return null;
+  };
+
+  const defaultEmptySalary = {
     gajiPokok: 0,
     uangMakan: 0,
     bonusDisiplin: 0,
@@ -320,8 +345,21 @@ export const Salary: React.FC<SalaryProps> = ({
     }[],
     joinDate: "",
     outDate: "",
+  };
+
+  const [salaryData, setSalaryData] = useState(() => {
+    if (user?.email && periode) {
+      const cached = getCachedSalaryForPeriod(user.email, periode);
+      if (cached) return cached;
+    }
+    return defaultEmptySalary;
   });
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(() => {
+    if (user?.email && periode) {
+      return !getCachedSalaryForPeriod(user.email, periode);
+    }
+    return true;
+  });
   const [daysInMonth, setDaysInMonth] = useState(30);
 
   useEffect(() => {
@@ -334,7 +372,13 @@ export const Salary: React.FC<SalaryProps> = ({
 
     const fetchSalaryData = async () => {
       if (user?.email) {
-        setIsLoading(true);
+        const cached = getCachedSalaryForPeriod(user.email, periode);
+        if (cached) {
+          setSalaryData(cached);
+          setIsLoading(false);
+        } else {
+          setIsLoading(true);
+        }
         try {
           const res = await api.getSalaryData(
             user.email,
@@ -342,7 +386,7 @@ export const Salary: React.FC<SalaryProps> = ({
             (user as any)?.id_pegawai || (user as any)?.id_pos,
           );
           if (active && res && res.status !== "error") {
-            setSalaryData({
+            const nextSalary = {
               gajiPokok: Number(res.gaji_pokok || res.Gaji_Pokok) || 0,
               uangMakan: Number(res.uang_makan || res.Uang_Makan) || 0,
               bonusDisiplin:
@@ -379,7 +423,13 @@ export const Salary: React.FC<SalaryProps> = ({
                   res.Resign_Date ||
                   "",
               ),
-            });
+            };
+            setSalaryData(nextSalary);
+            const key = `${user.email.toLowerCase().trim()}__${periode}`;
+            salaryPageMemCache[key] = nextSalary;
+            try {
+              localStorage.setItem(`flow_salary_view_${key}`, JSON.stringify(nextSalary));
+            } catch (_) {}
           }
         } catch (e) {
           console.error("Gagal mengambil data gaji:", e);

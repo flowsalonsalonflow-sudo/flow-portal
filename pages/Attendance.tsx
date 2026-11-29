@@ -216,7 +216,23 @@ export const Attendance: React.FC<AttendanceProps> = ({
   const [loading, setLoading] = useState(false);
   const [gps, setGps] = useState<{ lat: number, lng: number, accuracy: number } | null>(null);
   const [gpsError, setGpsError] = useState<string | null>(null);
-  const [attendanceHistory, setAttendanceHistory] = useState<HistoryItem[]>([]);
+  const [attendanceHistory, setAttendanceHistory] = useState<HistoryItem[]>(() => {
+    try {
+      const saved = safeGetItem(`flow_history_${user.email}`);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+      const initSaved = safeGetItem(`flow_initial_data_${user.email}`);
+      if (initSaved) {
+        const parsedInit = JSON.parse(initSaved);
+        if (Array.isArray(parsedInit?.history) && parsedInit.history.length > 0) {
+          return parsedInit.history;
+        }
+      }
+    } catch (_) {}
+    return [];
+  });
   const [showSuccessView, setShowSuccessView] = useState(false);
   const [isSavedOffline, setIsSavedOffline] = useState(false);
   const [pendingOutbox, setPendingOutbox] = useState<any[]>(() => api.getAttendanceOutbox(user.email));

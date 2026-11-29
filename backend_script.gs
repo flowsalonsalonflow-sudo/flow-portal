@@ -1484,12 +1484,25 @@ function getAllHistory(){
   const users = getSheetData("Karyawan");
   const empEmails = users.map(u => (u.email || "").toString().toLowerCase().trim()).filter(e => e !== "");
   const empNames = users.map(u => (u.nama || "").toString().toLowerCase().trim()).filter(n => n !== "");
+  const minYear = new Date().getFullYear() - 1;
 
   const history = getAllAbsensi().filter(row => {
-    return empEmails.includes((row.email || "").toLowerCase().trim()) || empNames.includes((row.nama || "").toLowerCase().trim());
-  });
+    const isEmp = empEmails.includes((row.email || "").toLowerCase().trim()) || empNames.includes((row.nama || "").toLowerCase().trim());
+    if (!isEmp) return false;
+    const d = parseDateBackend(row.waktu || row.Waktu || row.timestamp || row.Timestamp);
+    if (d && d.getFullYear() < minYear) return false;
+    return true;
+  }).map(row => ({
+    Nama: row.Nama || row.nama || "",
+    email: row.email || row.Email || "",
+    Waktu: row.Waktu || row.waktu || row.timestamp || "",
+    Jenis: row.Jenis || row.jenis || "",
+    Cabang: row.Cabang || row.cabang || "",
+    Shift: row.Shift || row.shift || "",
+    Status: row.Status || row.status || ""
+  }));
 
-  history.sort((a, b) => parseDateSafe(b.waktu || b.Waktu) - parseDateSafe(a.waktu || a.Waktu));
+  history.sort((a, b) => parseDateSafe(b.Waktu) - parseDateSafe(a.Waktu));
 
   const hkLibur = getHariKhususAndLiburData();
   const izinRaw = getSheetData("Izin");

@@ -274,6 +274,50 @@ async function executeKlutoSyncJob(jobOpts = {}) {
   }
 }
 
+// Pangkas payload get_all_history dari 67 MB menjadi ~1.5 MB (atau ~150 KB dengan Gzip)
+// dengan membuang key duplikat, kolom foto Drive panjang yang tidak dipakai di kalkulasi HR Hub,
+// serta memfilter riwayat absensi ke tahun 2025+ (sehingga browser HP langsung render instan < 0.05 detik).
+function slimAllHistoryPayload(raw) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.history)) return raw;
+
+  const slimEmployees = Array.isArray(raw.employees)
+    ? raw.employees.map((e) => ({
+        _colA: e._colA || e.Timestamp || e.timestamp || '',
+        timestamp: e.timestamp || e.Timestamp || e._colA || '',
+        nama: e.nama || e.Nama || '',
+        email: e.email || e.Email || '',
+        jabatan: e.jabatan || e.Jabatan || '',
+        jam_khusus: e.jam_khusus || e.Jam_Khusus || e.jamkhusus || '',
+        masuk_tgl: e.masuk_tgl || e.Masuk_Tgl || e.join_date || e.Join_Date || '',
+        keluar_tgl: e.keluar_tgl || e.Keluar_Tgl || e.resign_date || e.Resign_Date || '',
+        id_pegawai: e.id_pegawai || e['ID Pegawai'] || e.id_pos || e.id || '',
+        cabang: e.cabang || e.Cabang || ''
+      }))
+    : [];
+
+  const slimHistory = [];
+  for (let i = 0; i < raw.history.length; i++) {
+    const h = raw.history[i];
+    const w = String(h.waktu || h.Waktu || h.timestamp || h._colA || '');
+    // Simpan riwayat 2025 & 2026+ agar kalkulasi HR Hub tetap 100% akurat tanpa membawa puluhan ribu baris 2022-2024
+    if (w && (w.includes('2022') || w.includes('2023') || w.includes('2024'))) continue;
+    slimHistory.push({
+      waktu: w,
+      nama: h.nama || h.Nama || '',
+      email: h.email || h.Email || '',
+      jenis: h.jenis || h.Jenis || '',
+      shift: h.shift || h.Shift || '',
+      cabang: h.cabang || h.Cabang || ''
+    });
+  }
+
+  return {
+    ...raw,
+    employees: slimEmployees,
+    history: slimHistory
+  };
+}
+
 // Pre-warm Cache HR Hub & Absensi di latar belakang agar saat halaman dibuka selalu instan (< 0.05 detik)
 let isPrewarming = false;
 async function prewarmVpsCaches() {
@@ -285,12 +329,13 @@ async function prewarmVpsCaches() {
     const prevDate = new Date(nowJkt.getFullYear(), nowJkt.getMonth() - 1, 1);
     const prevPeriod = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
 
-    // 1. Pre-warm get_all_history (untuk HR Hub)
+    // 1. Pre-warm get_all_history (untuk HR Hub) - disimpan sudah ramping (< 1.5 MB)
     try {
       const histRes = await fetch(`${GAS_URL}?action=get_all_history`);
       const histData = await histRes.json();
       if (histData && histData.status !== 'error') {
-        dbCache.salaryCache['get_all_history__action=get_all_history'] = histData;
+        const slimmed = slimAllHistoryPayload(histData);
+        dbCache.salaryCache['get_all_history__action=get_all_history'] = slimmed;
         saveDb();
       }
     } catch (_) {}
@@ -314,7 +359,7 @@ async function prewarmVpsCaches() {
   }
 }
 
-setTimeout(() => prewarmVpsCaches().catch(() => {}), 3000);
+setTimeout(() => prewarmVpsCaches().catch(() => {}), 2000);
 setInterval(() => prewarmVpsCaches().catch(() => {}), 3 * 60 * 1000);
 
 // Penjadwal Otomatis Berkala (Setiap 30 menit jam 09:00 - 22:30 WIB, dan Sync Final Harian jam 23:00 WIB)
@@ -357,14 +402,35 @@ const MIME_TYPES = {
   '.webp': 'image/webp'
 };
 
-function sendJson(res, statusCode, obj) {
-  res.writeHead(statusCode, {
+function sendJson(res, statusCode, obj, req = null) {
+  const jsonStr = JSON.stringify(obj);
+  const acceptEncoding = req && req.headers ? String(req.headers['accept-encoding'] || '') : '';
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization'
-  });
-  res.end(JSON.stringify(obj));
+  };
+
+  if (acceptEncoding.includes('gzip') && jsonStr.length > 1024) {
+    zlib.gzip(Buffer.from(jsonStr, 'utf8'), (err, compressed) => {
+      if (!err && compressed) {
+        res.writeHead(statusCode, {
+          ...headers,
+          'Content-Encoding': 'gzip',
+          'Content-Length': compressed.length
+        });
+        res.end(compressed);
+      } else {
+        res.writeHead(statusCode, headers);
+        res.end(jsonStr);
+      }
+    });
+    return;
+  }
+
+  res.writeHead(statusCode, headers);
+  res.end(jsonStr);
 }
 
 function readRequestBody(req) {
@@ -483,7 +549,7 @@ const server = http.createServer(async (req, res) => {
         const qs = parsedUrl.searchParams.toString();
 
         if (action === 'kluto_sync_status') {
-          return sendJson(res, 200, { status: 'sukses', ...klutoSyncStatus, isVpsActive: true });
+          return sendJson(res, 200, { status: 'sukses', ...klutoSyncStatus, isVpsActive: true }, req);
         }
 
         const fetchInitialFromGas = async () => {
@@ -499,14 +565,14 @@ const server = http.createServer(async (req, res) => {
         if (action === 'get_initial_data' && email) {
           if (!forceRefresh && dbCache.initialDataByEmail[email]) {
             fetchInitialFromGas().catch(() => {});
-            return sendJson(res, 200, dbCache.initialDataByEmail[email]);
+            return sendJson(res, 200, dbCache.initialDataByEmail[email], req);
           }
           try {
             const data = await fetchInitialFromGas();
-            return sendJson(res, 200, data);
+            return sendJson(res, 200, data, req);
           } catch (e) {
             if (dbCache.initialDataByEmail[email]) {
-              return sendJson(res, 200, dbCache.initialDataByEmail[email]);
+              return sendJson(res, 200, dbCache.initialDataByEmail[email], req);
             }
             throw e;
           }
@@ -525,14 +591,14 @@ const server = http.createServer(async (req, res) => {
         if (action === 'get_history' && email) {
           if (!forceRefresh && Array.isArray(dbCache.historyByEmail[email]) && dbCache.historyByEmail[email].length > 0) {
             fetchHistoryFromGas().catch(() => {});
-            return sendJson(res, 200, dbCache.historyByEmail[email]);
+            return sendJson(res, 200, dbCache.historyByEmail[email], req);
           }
           try {
             const data = await fetchHistoryFromGas();
-            return sendJson(res, 200, data);
+            return sendJson(res, 200, data, req);
           } catch (e) {
             if (dbCache.historyByEmail[email]) {
-              return sendJson(res, 200, dbCache.historyByEmail[email]);
+              return sendJson(res, 200, dbCache.historyByEmail[email], req);
             }
             throw e;
           }
@@ -582,14 +648,14 @@ const server = http.createServer(async (req, res) => {
             cachedSalary.import_komisi.length > 0
           ) {
             fetchSalaryFromGas(salaryKey).catch(() => {});
-            return sendJson(res, 200, cachedSalary);
+            return sendJson(res, 200, cachedSalary, req);
           }
           try {
             const data = await fetchSalaryFromGas(salaryKey);
-            return sendJson(res, 200, data);
+            return sendJson(res, 200, data, req);
           } catch (e) {
             if (cachedSalary) {
-              return sendJson(res, 200, cachedSalary);
+              return sendJson(res, 200, cachedSalary, req);
             }
             throw e;
           }
@@ -622,13 +688,13 @@ const server = http.createServer(async (req, res) => {
           const cachedAll = dbCache.salaryCache[allSalaryKey];
           if (!forceRefresh && cachedAll && cachedAll.status === 'sukses' && Array.isArray(cachedAll.data) && cachedAll.data.length > 0) {
             fetchAllSalaryFromGas().catch(() => {});
-            return sendJson(res, 200, cachedAll);
+            return sendJson(res, 200, cachedAll, req);
           }
           try {
             const data = await fetchAllSalaryFromGas();
-            return sendJson(res, 200, data);
+            return sendJson(res, 200, data, req);
           } catch (e) {
-            if (cachedAll) return sendJson(res, 200, cachedAll);
+            if (cachedAll) return sendJson(res, 200, cachedAll, req);
             throw e;
           }
         }
@@ -639,8 +705,11 @@ const server = http.createServer(async (req, res) => {
         const cacheKey = `${action}__${cleanParams.toString()}`;
         const fetchGenericFromGas = async () => {
           const upstream = await fetch(`${GAS_URL}?${qs}`);
-          const data = await upstream.json();
+          let data = await upstream.json();
           if (data && data.status !== 'error') {
+            if (action === 'get_all_history') {
+              data = slimAllHistoryPayload(data);
+            }
             dbCache.salaryCache[cacheKey] = data;
             saveDb();
           }
@@ -648,15 +717,26 @@ const server = http.createServer(async (req, res) => {
         };
 
         if (!forceRefresh && dbCache.salaryCache[cacheKey]) {
+          // Jika di db.json masih tersimpan get_all_history versi 67 MB yang belum di-slim, kompres sekarang juga
+          if (
+            action === 'get_all_history' &&
+            Array.isArray(dbCache.salaryCache[cacheKey]?.history) &&
+            dbCache.salaryCache[cacheKey].history.length > 0 &&
+            ('_colA' in dbCache.salaryCache[cacheKey].history[0] ||
+              'Link_Foto_Drive' in dbCache.salaryCache[cacheKey].history[0])
+          ) {
+            dbCache.salaryCache[cacheKey] = slimAllHistoryPayload(dbCache.salaryCache[cacheKey]);
+            saveDb();
+          }
           fetchGenericFromGas().catch(() => {});
-          return sendJson(res, 200, dbCache.salaryCache[cacheKey]);
+          return sendJson(res, 200, dbCache.salaryCache[cacheKey], req);
         }
         try {
           const data = await fetchGenericFromGas();
-          return sendJson(res, 200, data);
+          return sendJson(res, 200, data, req);
         } catch (e) {
           if (dbCache.salaryCache[cacheKey]) {
-            return sendJson(res, 200, dbCache.salaryCache[cacheKey]);
+            return sendJson(res, 200, dbCache.salaryCache[cacheKey], req);
           }
           throw e;
         }

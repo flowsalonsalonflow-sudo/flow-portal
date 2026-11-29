@@ -198,6 +198,26 @@ interface DashboardData {
   })[];
 }
 
+const hrHubMemoryCache: {
+  attendanceData: any[];
+  employeeData: any[];
+  hariKhusus: any[];
+  hariLibur: any[];
+  hariIzin: any[];
+  salaryDetails: any[];
+  salaryMonthCache: Record<string, any[]>;
+  lastFetchTime: number;
+} = {
+  attendanceData: [],
+  employeeData: [],
+  hariKhusus: [],
+  hariLibur: [],
+  hariIzin: [],
+  salaryDetails: [],
+  salaryMonthCache: {},
+  lastFetchTime: 0
+};
+
 export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (val: any) => void, onSalaryDetailToggle?: (isOpen: boolean) => void }> = ({ externalSelectedStat, onExternalSelect, onSalaryDetailToggle }) => {
   const [activeTab, setActiveTab] = useState<'harian' | 'performa' | 'gaji' | 'omset'>('harian');
   
@@ -211,36 +231,49 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
   };
 
   const [attendanceData, setAttendanceData] = useState<any[]>(() => {
+    if (hrHubMemoryCache.attendanceData.length > 0) return hrHubMemoryCache.attendanceData;
     try {
       const saved = localStorage.getItem('glow_attendance_cache');
-      return saved ? JSON.parse(saved) : [];
+      const parsed = saved ? JSON.parse(saved) : [];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        hrHubMemoryCache.attendanceData = parsed;
+      }
+      return parsed;
     } catch (e) { return []; }
   });
   const [employeeData, setEmployeeData] = useState<any[]>(() => {
+    if (hrHubMemoryCache.employeeData.length > 0) return hrHubMemoryCache.employeeData;
     try {
       const saved = localStorage.getItem('glow_employee_cache');
-      return saved ? JSON.parse(saved) : [];
+      const parsed = saved ? JSON.parse(saved) : [];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        hrHubMemoryCache.employeeData = parsed;
+      }
+      return parsed;
     } catch (e) { return []; }
   });
   const [hariKhusus, setHariKhusus] = useState<any[]>(() => {
+    if (hrHubMemoryCache.hariKhusus.length > 0) return hrHubMemoryCache.hariKhusus;
     try {
       const saved = localStorage.getItem('glow_hari_khusus_cache');
       return saved ? JSON.parse(saved) : [];
     } catch (e) { return []; }
   });
   const [hariLibur, setHariLibur] = useState<any[]>(() => {
+    if (hrHubMemoryCache.hariLibur.length > 0) return hrHubMemoryCache.hariLibur;
     try {
       const saved = localStorage.getItem('glow_hari_libur_cache');
       return saved ? JSON.parse(saved) : [];
     } catch (e) { return []; }
   });
   const [hariIzin, setHariIzin] = useState<any[]>(() => {
+    if (hrHubMemoryCache.hariIzin.length > 0) return hrHubMemoryCache.hariIzin;
     try {
       const saved = localStorage.getItem('glow_hari_izin_cache');
       return saved ? JSON.parse(saved) : [];
     } catch (e) { return []; }
   });
-  const [loading, setLoading] = useState(!attendanceData.length);
+  const [loading, setLoading] = useState(!attendanceData.length && !employeeData.length);
   const [isSyncing, setIsSyncing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -252,14 +285,19 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
   const [localSelectedStat, setLocalSelectedStat] = useState<StudentPerformance | null>(null);
   
   const [salaryDetails, setSalaryDetails] = useState<any[]>(() => {
+    if (hrHubMemoryCache.salaryDetails.length > 0) return hrHubMemoryCache.salaryDetails;
     try {
       const saved = localStorage.getItem('glow_salary_details_cache');
-      return saved ? JSON.parse(saved) : [];
+      const parsed = saved ? JSON.parse(saved) : [];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        hrHubMemoryCache.salaryDetails = parsed;
+      }
+      return parsed;
     } catch (e) { return []; }
   });
-  const salaryMonthCacheRef = useRef<Record<string, any[]>>({});
+  const salaryMonthCacheRef = useRef<Record<string, any[]>>(hrHubMemoryCache.salaryMonthCache);
   const [loadingSalary, setLoadingSalary] = useState(false);
-  const [lastFetchTime, setLastFetchTime] = useState<number>(0);
+  const [lastFetchTime, setLastFetchTime] = useState<number>(hrHubMemoryCache.lastFetchTime);
   
   const [selectedSalaryStat, setSelectedSalaryStat] = useState<any | null>(null);
   const [loadingDetailPayload, setLoadingDetailPayload] = useState<boolean>(false);
@@ -977,6 +1015,14 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           setHariKhusus(response.hariKhusus || []);
           setHariLibur(response.hariLibur || []);
           setHariIzin(response.hariIzin || []);
+
+          // Simpan di memori aplikasi agar berpindah halaman 0ms tanpa loading
+          hrHubMemoryCache.attendanceData = normalizedAtt;
+          hrHubMemoryCache.employeeData = normalizedEmp;
+          hrHubMemoryCache.hariKhusus = response.hariKhusus || [];
+          hrHubMemoryCache.hariLibur = response.hariLibur || [];
+          hrHubMemoryCache.hariIzin = response.hariIzin || [];
+          hrHubMemoryCache.lastFetchTime = now;
           
           if (response.transfers && Array.isArray(response.transfers)) {
             const parsedTransfers: Record<string, {amount: number, date: string}[]> = {};
@@ -995,7 +1041,19 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             safeSetItem('glow_salary_transfers', JSON.stringify(parsedTransfers));
           }
 
-          safeSetItem('glow_attendance_cache', JSON.stringify(normalizedAtt));
+          // Simpan versi ramping ke localStorage (maks 4000 baris terbaru) agar tidak pernah melebihi batas kuota 5MB browser
+          const slimForLocalStorage = normalizedAtt.slice(0, 4000).map((a: any) => ({
+            Nama: a.Nama,
+            email: a.email || a.Email || '',
+            Tanggal: a.Tanggal,
+            Jam: a.Jam,
+            Waktu: a.Waktu || a.waktu || '',
+            Jenis: a.Jenis,
+            Cabang: a.Cabang || a.cabang || '',
+            Shift: a.Shift || a.shift || '',
+            Status: a.Status
+          }));
+          safeSetItem('glow_attendance_cache', JSON.stringify(slimForLocalStorage));
           safeSetItem('glow_employee_cache', JSON.stringify(normalizedEmp));
           safeSetItem('glow_hari_khusus_cache', JSON.stringify(response.hariKhusus || []));
           safeSetItem('glow_hari_libur_cache', JSON.stringify(response.hariLibur || []));
@@ -1035,10 +1093,11 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           cachedCombined.push(...entries);
         });
         setSalaryDetails(cachedCombined);
+        hrHubMemoryCache.salaryDetails = cachedCombined;
         return;
       }
 
-      if (activeTab === 'gaji' || activeTab === 'omset') {
+      if ((activeTab === 'gaji' || activeTab === 'omset') && salaryDetails.length === 0) {
         setLoadingSalary(true);
       }
 
@@ -1052,6 +1111,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
               sourceMonth: monthStr
             }));
             salaryMonthCacheRef.current[`${monthStr}_${refreshKey}`] = dataWithMonth;
+            hrHubMemoryCache.salaryMonthCache[`${monthStr}_${refreshKey}`] = dataWithMonth;
           }
         });
 
@@ -1065,6 +1125,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
         if (combined.length > 0) {
           setSalaryDetails(combined);
+          hrHubMemoryCache.salaryDetails = combined;
           safeSetItem('glow_salary_details_cache', JSON.stringify(combined));
         }
       } catch (e) {

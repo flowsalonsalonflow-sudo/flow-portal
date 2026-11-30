@@ -11,6 +11,7 @@ import { Settings } from './pages/Settings';
 import { HRHub } from './pages/HRHub';
 import { Login } from './pages/Login';
 import { Layout } from './components/Layout';
+import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { User, canAccessHRHub } from './types';
 import { MOCK_MATERI } from './constants';
 import { api } from './services/apiService';
@@ -111,9 +112,17 @@ const App: React.FC = () => {
   useEffect(() => {
     const saved = safeGetItem('flow_user');
     if (saved) {
-      const u = JSON.parse(saved);
-      setUser(u);
-      fetchGlobalData(u.email);
+      try {
+        const u = JSON.parse(saved);
+        if (u && u.email) {
+          setUser(u);
+          fetchGlobalData(u.email);
+        } else {
+          safeRemoveItem('flow_user');
+        }
+      } catch (e) {
+        safeRemoveItem('flow_user');
+      }
     }
   }, []);
 
@@ -225,7 +234,14 @@ const App: React.FC = () => {
     setShowMateri(true);
   };
 
-  if (!user) return <Login onLogin={handleLogin} />;
+  if (!user) {
+    return (
+      <>
+        <PWAInstallBanner />
+        <Login onLogin={handleLogin} />
+      </>
+    );
+  }
 
   const renderPage = () => {
     switch (currentPage) {
@@ -267,6 +283,7 @@ const App: React.FC = () => {
       />
       
       <div className="relative z-10 min-h-screen bg-transparent">
+        <PWAInstallBanner />
         {!showMateri ? (
           <Layout 
             activePage={currentPage} 

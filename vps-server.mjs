@@ -476,6 +476,20 @@ const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const rawPathname = parsedUrl.pathname;
 
+  // Jika shortcut lama di iPhone/Android membuka /absenku, arahkan ke /absen/
+  if (/^\/absenku(\/|$)/i.test(rawPathname)) {
+    const rest = rawPathname.replace(/^\/absenku\/?/i, '');
+    res.writeHead(302, { Location: `/absen/${rest}${parsedUrl.search || ''}` });
+    return res.end();
+  }
+
+  // Jika shortcut lama terlanjur membuka /absen/assets/ sebagai halaman utama, kembalikan ke /absen/
+  if (/^\/(absen|hr|guru|challenge)\/assets\/?$/i.test(rawPathname)) {
+    const prefix = rawPathname.replace(/\/assets\/?$/i, '/');
+    res.writeHead(302, { Location: `${prefix}${parsedUrl.search || ''}` });
+    return res.end();
+  }
+
   // Pastikan akses `/absen` tanpa garis miring otomatis diarahkan ke `/absen/`
   // supaya file `./assets/...` tetap berada di dalam `/absen/assets/...` dan tidak bentrok dengan `/radio`
   if (/^\/(absen|hr|guru|challenge)$/i.test(rawPathname)) {
@@ -484,7 +498,10 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Normalisasi subpath agar `app.flowsalon.id/absen/`, `app.flowsalon.id/hr/`, dll. berjalan mulus
-  const pathname = rawPathname.replace(/^\/(absen|hr|guru|challenge)(?=\/|$)/i, '') || '/';
+  const pathname = (rawPathname.replace(/^\/(absen|hr|guru|challenge)(?=\/|$)/i, '') || '/').replace(
+    /^\/assets\/assets\//i,
+    '/assets/'
+  );
 
   // 1. Layani file foto selfie dari /uploads/absen/
   if (pathname.startsWith('/uploads/absen/')) {
@@ -914,23 +931,100 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // 4. Layani file statis aplikasi frontend dari folder `dist/`
-  let filePath = path.join(DIST_DIR, pathname === '/' ? 'index.html' : pathname);
+  // 4. Layani manifest.json (termasuk request ke /assets/manifest-*.json dari cache lama) secara dinamis
+  if (pathname === '/manifest.json' || /^\/assets\/manifest.*\.json$/i.test(pathname)) {
+    const isUnderSubpath = /^\/(absen|hr|guru|challenge)(\/|$)/i.test(rawPathname);
+    const subMatch = rawPathname.match(/^\/(absen|hr|guru|challenge)/i);
+    const basePrefix = isUnderSubpath && subMatch ? `/${subMatch[1].toLowerCase()}/` : './';
+    const iconPrefix = isUnderSubpath && subMatch ? `/${subMatch[1].toLowerCase()}/` : '';
+    const dynamicManifest = {
+      id: basePrefix,
+      name: 'Flow Port — Portal Karyawan & HR Hub',
+      short_name: 'Flow Port',
+      description: 'Portal Absensi Digital, SOP, Checklist & HR Hub Flow Salon',
+      start_url: basePrefix,
+      scope: basePrefix,
+      display: 'standalone',
+      background_color: '#041f1a',
+      theme_color: '#041f1a',
+      orientation: 'portrait-primary',
+      icons: [
+        {
+          src: `${iconPrefix}pwa-192x192.png`,
+          sizes: '192x192',
+          type: 'image/png',
+          purpose: 'any'
+        },
+        {
+          src: `${iconPrefix}pwa-512x512.png`,
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'any'
+        },
+        {
+          src: `${iconPrefix}pwa-maskable-512x512.png`,
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'maskable'
+        }
+      ]
+    };
+    res.writeHead(200, {
+      'Content-Type': 'application/manifest+json; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, must-revalidate'
+    });
+    return res.end(JSON.stringify(dynamicManifest, null, 2));
+  }
+
+  // 5. Layani file statis aplikasi frontend dari folder `dist/`
+  let cleanStaticPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/assets\/(?=(pwa-|apple-touch-icon|icon-|icon\.svg))/i, '/');
+  let filePath = path.join(DIST_DIR, cleanStaticPath);
   if (!filePath.startsWith(DIST_DIR)) {
     res.writeHead(403);
     return res.end('Forbidden');
   }
 
+  // Jika HP iPhone/Android memuat index.html lama dari cache dan meminta /assets/index-<hash_lama>.js setelah rebuild,
+  // otomatis arahkan ke file bundle utama terbaru di dist/assets/ agar TIDAK PERNAH black screen!
+  if (!fs.existsSync(filePath) && /^\/assets\/index[-.a-zA-Z0-9_]*\.js$/i.test(cleanStaticPath)) {
+    const assetsDir = path.join(DIST_DIR, 'assets');
+    if (fs.existsSync(assetsDir)) {
+      const exactIndex = path.join(assetsDir, 'index.js');
+      if (fs.existsSync(exactIndex)) {
+        filePath = exactIndex;
+      } else {
+        const files = fs.readdirSync(assetsDir);
+        const latestMainJs = files.find((f) => /^index(-[a-zA-Z0-9_-]+)?\.js$/.test(f) && !f.includes('.es'));
+        if (latestMainJs) {
+          filePath = path.join(assetsDir, latestMainJs);
+        }
+      }
+    }
+  }
+
   if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
     const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+    const isHtmlOrManifest = ext === '.html' || ext === '.json';
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': isHtmlOrManifest ? 'no-cache, no-store, must-revalidate' : 'public, max-age=3600'
+    });
     return fs.createReadStream(filePath).pipe(res);
+  }
+
+  // Jangan pernah mengembalikan HTML untuk request file .js / .css yang tidak ditemukan
+  if (/\.(js|mjs|css|png|jpg|jpeg|svg|ico)$/i.test(cleanStaticPath)) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end('Asset not found');
   }
 
   // SPA Fallback ke dist/index.html
   const indexHtml = path.join(DIST_DIR, 'index.html');
   if (fs.existsSync(indexHtml)) {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, must-revalidate'
+    });
     return fs.createReadStream(indexHtml).pipe(res);
   }
 

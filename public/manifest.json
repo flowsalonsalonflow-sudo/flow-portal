@@ -1,24 +1,32 @@
 {
-  "name": "Flow Port",
+  "id": "./",
+  "name": "Flow Port — Portal Karyawan & HR Hub",
   "short_name": "Flow Port",
-  "description": "Portal Absensi, SOP & HR Hub Flow Salon",
+  "description": "Portal Absensi Digital, SOP, Checklist & HR Hub Flow Salon",
   "start_url": "./",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "background_color": "#041f1a",
+  "theme_color": "#041f1a",
   "orientation": "portrait-primary",
   "icons": [
     {
-      "src": "icon-192.png",
+      "src": "pwa-192x192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
-      "src": "icon-512.png",
+      "src": "pwa-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

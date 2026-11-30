@@ -187,8 +187,13 @@ interface DashboardData {
     total_transferred: number;
     hariLibur?: number;
     gaji_harian_precise?: number;
+    komisi_layanan?: number;
+    komisi_produk?: number;
     komisi_tambahan?: number;
     komisi_tambahan_list?: any[];
+    gaji_treatment_all?: number;
+    gaji_kehadiran_net?: number;
+    total_products_sold?: number;
     total_omset_layanan: number;
     total_omset_produk: number;
     total_omset: number;
@@ -281,6 +286,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
   const [reportSort, setReportSort] = useState<'skor' | 'hadir' | 'telat' | 'bolos'>('skor');
   const [gajiSort, setGajiSort] = useState<'total' | 'komisi' | 'point' | 'absen'>('total');
   const [omsetSort, setOmsetSort] = useState<'omset_tinggi' | 'efisien' | 'beban_tinggi' | 'gaji_tinggi'>('omset_tinggi');
+  const [omsetChartMode, setOmsetChartMode] = useState<'total' | 'treatment' | 'produk'>('total');
   const [isMockData, setIsMockData] = useState(false);
   const [localSelectedStat, setLocalSelectedStat] = useState<StudentPerformance | null>(null);
   
@@ -333,6 +339,41 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
   });
 
   const [isSubmittingKasbon, setIsSubmittingKasbon] = useState(false);
+
+  const [izinDialog, setIzinDialog] = useState<{
+    show: boolean;
+    isEdit: boolean;
+    data: {
+      tanggal: string;
+      oldTanggal?: string;
+      keterangan: string;
+      nama: string;
+      email: string;
+    };
+  }>({
+    show: false,
+    isEdit: false,
+    data: { tanggal: new Date().toISOString().slice(0, 10), keterangan: "Sakit", nama: "", email: "" }
+  });
+  const [isSubmittingIzin, setIsSubmittingIzin] = useState(false);
+
+  const [komisiTambahanDialog, setKomisiTambahanDialog] = useState<{
+    show: boolean;
+    isEdit: boolean;
+    data: {
+      tanggal: string;
+      item: string;
+      nominal: string;
+      email: string;
+      nama: string;
+      oldData?: any;
+    };
+  }>({
+    show: false,
+    isEdit: false,
+    data: { tanggal: new Date().toISOString().slice(0, 10), item: "", nominal: "", email: "", nama: "" }
+  });
+  const [isSubmittingKomisiTambahan, setIsSubmittingKomisiTambahan] = useState(false);
 
   // State untuk Tarik Rentang POS Kluto & Anti-Double
   const [showKlutoSyncModal, setShowKlutoSyncModal] = useState(false);
@@ -551,6 +592,178 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       alert("Terjadi kesalahan: " + err.message);
     } finally {
       setIsSyncing(false);
+    }
+  };
+
+  const handleIzinSubmit = async () => {
+    if (!izinDialog.data.nama || !izinDialog.data.tanggal || !izinDialog.data.keterangan) {
+      alert("Harap lengkapi tanggal dan keterangan izin/sakit.");
+      return;
+    }
+    try {
+      setIsSubmittingIzin(true);
+      const res = await api.submitIzin(izinDialog.data);
+      if (res && res.status === 'sukses') {
+        const targetNamaLow = izinDialog.data.nama.toLowerCase().trim();
+        const targetDate = izinDialog.data.tanggal;
+        const oldDate = izinDialog.data.oldTanggal || targetDate;
+        setHariIzin(prev => {
+          const filtered = prev.filter(hi => {
+            const hiName = (hi.Nama || hi.nama || '').toLowerCase().trim();
+            const hiDate = parseSheetDate(hi.tanggal || hi.Tanggal);
+            return !(hiName === targetNamaLow && (hiDate === targetDate || hiDate === oldDate));
+          });
+          const next = [
+            ...filtered,
+            {
+              Tanggal: targetDate,
+              tanggal: targetDate,
+              Nama: izinDialog.data.nama,
+              nama: izinDialog.data.nama,
+              Keterangan: izinDialog.data.keterangan,
+              keterangan: izinDialog.data.keterangan,
+              Email: izinDialog.data.email,
+              email: izinDialog.data.email
+            }
+          ];
+          hrHubMemoryCache.hariIzin = next;
+          safeSetItem('glow_hari_izin_cache', JSON.stringify(next));
+          return next;
+        });
+        setIzinDialog(prev => ({ ...prev, show: false }));
+        forceRefreshAllSalaryAndHistory();
+      } else {
+        alert(res?.message || "Gagal menyimpan data Izin/Sakit.");
+      }
+    } catch (err: any) {
+      alert("Terjadi kesalahan: " + (err?.message || "Gagal menyimpan Izin"));
+    } finally {
+      setIsSubmittingIzin(false);
+    }
+  };
+
+  const handleIzinDelete = async (nama: string, tanggal: string) => {
+    if (!confirm(`Hapus status Izin/Sakit untuk ${nama} pada tanggal ${tanggal}?`)) return;
+    try {
+      setIsSubmittingIzin(true);
+      const res = await api.deleteIzin({ nama, tanggal });
+      if (res && res.status === 'sukses') {
+        const targetNamaLow = nama.toLowerCase().trim();
+        const targetDate = parseSheetDate(tanggal);
+        setHariIzin(prev => {
+          const next = prev.filter(hi => {
+            const hiName = (hi.Nama || hi.nama || '').toLowerCase().trim();
+            const hiDate = parseSheetDate(hi.tanggal || hi.Tanggal);
+            return !(hiName === targetNamaLow && hiDate === targetDate);
+          });
+          hrHubMemoryCache.hariIzin = next;
+          safeSetItem('glow_hari_izin_cache', JSON.stringify(next));
+          return next;
+        });
+        setIzinDialog(prev => ({ ...prev, show: false }));
+        forceRefreshAllSalaryAndHistory();
+      } else {
+        alert(res?.message || "Gagal menghapus data Izin/Sakit.");
+      }
+    } catch (err: any) {
+      alert("Terjadi kesalahan: " + (err?.message || "Gagal menghapus Izin"));
+    } finally {
+      setIsSubmittingIzin(false);
+    }
+  };
+
+  const handleKomisiTambahanSubmit = async () => {
+    if (!komisiTambahanDialog.data.item || !komisiTambahanDialog.data.nominal) {
+      alert("Harap isi keterangan dan nominal komisi tambahan.");
+      return;
+    }
+    const cleanNominal = Number(String(komisiTambahanDialog.data.nominal).replace(/[^\d]/g, '')) || 0;
+    try {
+      setIsSubmittingKomisiTambahan(true);
+      const res = await api.submitKomisiTambahan({
+        ...komisiTambahanDialog.data,
+        nominal: cleanNominal,
+        isEdit: komisiTambahanDialog.isEdit
+      });
+      if (res && res.status === 'sukses') {
+        setSelectedSalaryStat((prev: any) => {
+          if (!prev) return prev;
+          const oldList = Array.isArray(prev.komisi_tambahan_list) ? [...prev.komisi_tambahan_list] : [];
+          let nextList = oldList;
+          if (komisiTambahanDialog.isEdit && komisiTambahanDialog.data.oldData) {
+            const od = komisiTambahanDialog.data.oldData;
+            nextList = oldList.map((it: any) =>
+              it === od || (it.item === od.item && Number(it.nominal) === Number(od.nominal) && it.tanggal === od.tanggal)
+                ? { item: komisiTambahanDialog.data.item, nominal: cleanNominal, tanggal: komisiTambahanDialog.data.tanggal }
+                : it
+            );
+          } else {
+            nextList = [
+              ...oldList,
+              { item: komisiTambahanDialog.data.item, nominal: cleanNominal, tanggal: komisiTambahanDialog.data.tanggal }
+            ];
+          }
+          const newTotalTambahan = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
+          const diff = newTotalTambahan - (Number(prev.komisi_tambahan) || 0);
+          return {
+            ...prev,
+            komisi_tambahan_list: nextList,
+            komisi_tambahan: newTotalTambahan,
+            total_komisi: (Number(prev.total_komisi) || 0) + diff,
+            gaji_aktual: (Number(prev.gaji_aktual) || 0) + diff,
+            sisa_gaji: (Number(prev.sisa_gaji) || 0) + diff
+          };
+        });
+        setKomisiTambahanDialog(prev => ({ ...prev, show: false }));
+        forceRefreshAllSalaryAndHistory();
+      } else {
+        alert(res?.message || "Gagal menyimpan komisi tambahan.");
+      }
+    } catch (err: any) {
+      alert("Terjadi kesalahan: " + (err?.message || "Gagal menyimpan komisi tambahan"));
+    } finally {
+      setIsSubmittingKomisiTambahan(false);
+    }
+  };
+
+  const handleKomisiTambahanDelete = async (komItem: any) => {
+    if (!confirm(`Hapus komisi tambahan "${komItem.item || komItem.keterangan}" senilai Rp ${Number(komItem.nominal || 0).toLocaleString('id-ID')}?`)) return;
+    try {
+      setIsSubmittingKomisiTambahan(true);
+      const res = await api.deleteKomisiTambahan({
+        email: selectedSalaryStat?.email || '',
+        nama: selectedSalaryStat?.nama || '',
+        tanggal: komItem.tanggal,
+        item: komItem.item || komItem.keterangan,
+        nominal: komItem.nominal
+      });
+      if (res && res.status === 'sukses') {
+        setSelectedSalaryStat((prev: any) => {
+          if (!prev) return prev;
+          const oldList = Array.isArray(prev.komisi_tambahan_list) ? prev.komisi_tambahan_list : [];
+          const nextList = oldList.filter(
+            (it: any) => !(it.item === komItem.item && Number(it.nominal) === Number(komItem.nominal) && it.tanggal === komItem.tanggal)
+          );
+          const newTotalTambahan = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
+          const diff = newTotalTambahan - (Number(prev.komisi_tambahan) || 0);
+          return {
+            ...prev,
+            komisi_tambahan_list: nextList,
+            komisi_tambahan: newTotalTambahan,
+            total_komisi: (Number(prev.total_komisi) || 0) + diff,
+            gaji_aktual: (Number(prev.gaji_aktual) || 0) + diff,
+            sisa_gaji: (Number(prev.sisa_gaji) || 0) + diff
+          };
+        });
+        setKomisiTambahanDialog(prev => ({ ...prev, show: false }));
+        forceRefreshAllSalaryAndHistory();
+      } else {
+        alert(res?.message || "Gagal menghapus komisi tambahan.");
+      }
+    } catch (err: any) {
+      alert("Terjadi kesalahan: " + (err?.message || "Gagal menghapus komisi tambahan"));
+    } finally {
+      setIsSubmittingKomisiTambahan(false);
     }
   };
   
@@ -1365,6 +1578,107 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
     }
   };
 
+  const pendingLupaAbsenList = useMemo(() => {
+    const list: {
+      nama: string;
+      email: string;
+      tanggal: string;
+      waktu: string;
+      jamSementara: string;
+      accTime: string;
+      cabang: string;
+      shift: string;
+      statusLokasi: string;
+    }[] = [];
+
+    attendanceData.forEach((att) => {
+      const stLok = String(att.status_lokasi || att.Status_Lokasi || att.Status || '');
+      if (!stLok.toLowerCase().includes('pending lupa absen masuk')) return;
+
+      const accMatch = stLok.match(/ACC=(\d{1,2}:\d{2})/i);
+      const shiftStr = String(att.Shift || att.shift || 'Pagi');
+      const defaultAcc = shiftStr.toLowerCase().includes('siang') ? '13:15' : '09:15';
+      const accTime = accMatch ? accMatch[1] : defaultAcc;
+
+      list.push({
+        nama: att.Nama || att.nama || '',
+        email: att.email || att.Email || '',
+        tanggal: att.Tanggal || '',
+        waktu: att.Waktu || att.waktu || att.timestamp || '',
+        jamSementara: att.Jam || '12:01',
+        accTime,
+        cabang: att.Cabang || att.cabang || 'FLOW Salon',
+        shift: shiftStr,
+        statusLokasi: stLok
+      });
+    });
+
+    return list;
+  }, [attendanceData]);
+
+  const handleVerifyLupaAbsen = async (
+    item: {
+      nama: string;
+      email: string;
+      tanggal: string;
+      waktu: string;
+      jamSementara: string;
+      accTime: string;
+      cabang: string;
+      shift: string;
+    },
+    decision: 'acc' | 'reject'
+  ) => {
+    const targetTime = decision === 'acc' ? item.accTime : item.jamSementara;
+    const newStatusLok =
+      decision === 'acc'
+        ? 'Lupa Absen Masuk (Di-ACC HR +15m)'
+        : 'Lupa Absen Masuk (Ditolak HR - 1/2 Hari)';
+
+    try {
+      setIsSyncing(true);
+      // Optimistic update agar antrean langsung hilang & status absen langsung berubah (0ms)
+      setAttendanceData((prev) => {
+        const next = prev.map((a) => {
+          const isTarget =
+            (a.Nama || '').toLowerCase().trim() === item.nama.toLowerCase().trim() &&
+            (a.Waktu === item.waktu || a.waktu === item.waktu || a.Tanggal === item.tanggal) &&
+            (a.Jenis || a.jenis || '').toLowerCase() === 'masuk';
+          if (isTarget) {
+            return {
+              ...a,
+              Jam: targetTime,
+              status_lokasi: newStatusLok,
+              Status_Lokasi: newStatusLok
+            };
+          }
+          return a;
+        });
+        hrHubMemoryCache.attendanceData = next;
+        return next;
+      });
+
+      const res = await api.updateAbsen({
+        nama: item.nama,
+        email: item.email,
+        waktu: item.waktu,
+        jenis: 'Masuk',
+        newTime: targetTime,
+        cabang: item.cabang,
+        statusLokasi: newStatusLok
+      });
+
+      if (res.status !== 'sukses') {
+        alert('Gagal memproses verifikasi: ' + (res.message || 'Kesalahan server'));
+      }
+      setRefreshKey((p) => p + 1);
+    } catch (e: any) {
+      alert('Error: ' + e.message);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   const attendanceByUser = useMemo(() => {
     const map = new Map<string, any[]>();
     attendanceData.forEach(att => {
@@ -2139,6 +2453,14 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
         const total_omset_produk_all = monthSummaries.reduce((sum, m) => sum + m.total_omset_produk, 0);
         const total_omset_all = total_omset_layanan_all + total_omset_produk_all;
         const total_products_sold_all = monthSummaries.reduce((sum, m) => sum + m.total_products_sold, 0);
+        const total_komisi_layanan_all = monthSummaries.reduce((sum, m) => sum + (m.komisi_layanan || 0), 0);
+        const total_komisi_produk_all = monthSummaries.reduce((sum, m) => sum + (m.komisi_produk || 0), 0);
+        const total_komisi_tambahan_all = monthSummaries.reduce((sum, m) => sum + (m.komisi_tambahan || 0), 0);
+        const total_gaji_treatment_all = Math.max(0, total_gaji_aktual - total_komisi_produk_all);
+        const total_gaji_kehadiran_net = Math.max(
+          0,
+          total_gaji_treatment_all - total_point_rp - total_komisi_layanan_all - total_komisi_tambahan_all
+        );
         const rasio_gaji_omset = total_omset_all > 0 ? (total_gaji_aktual / total_omset_all) * 100 : 0;
         const multiplier_omset = total_gaji_aktual > 0 ? total_omset_all / total_gaji_aktual : 0;
         const margin_kontribusi = total_omset_all - total_gaji_aktual;
@@ -2179,9 +2501,11 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           komisi_tambahan_list: firstM?.komisi_tambahan_list || detail.komisi_tambahan_list || [],
           kasbon_list: detail.kasbon_list || [],
           komisi_manual: firstM?.komisi_manual !== undefined ? firstM.komisi_manual : (detail.komisi_manual || 0),
-          komisi_layanan: firstM?.komisi_layanan !== undefined ? firstM.komisi_layanan : (detail.komisi_layanan || 0),
-          komisi_produk: firstM?.komisi_produk !== undefined ? firstM.komisi_produk : (detail.komisi_produk || 0),
-          komisi_tambahan: firstM?.komisi_tambahan !== undefined ? firstM.komisi_tambahan : (detail.komisi_tambahan || 0),
+          komisi_layanan: total_komisi_layanan_all,
+          komisi_produk: total_komisi_produk_all,
+          komisi_tambahan: total_komisi_tambahan_all,
+          gaji_treatment_all: total_gaji_treatment_all,
+          gaji_kehadiran_net: total_gaji_kehadiran_net,
           total_omset_layanan: total_omset_layanan_all,
           total_omset_produk: total_omset_produk_all,
           total_omset: total_omset_all,
@@ -2513,7 +2837,70 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       </AnimatePresence>
     )}
 
-      {/* DASHBOARD SUMMARY HIDDEN - RELOCATED TO TABS */}
+      {/* KOTAK VERIFIKASI KLAIM LUPA ABSEN MASUK (DEFAULT 1/2 HARI -> ACC JADI TELAT +15M) */}
+      {!selectedStat && pendingLupaAbsenList.length > 0 && (
+        <div className="bg-amber-500/10 backdrop-blur-2xl border border-amber-500/35 rounded-[24px] p-4 space-y-3 shadow-2xl">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center shrink-0">
+                <AlertTriangle size={16} className="text-amber-300" />
+              </div>
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-200">
+                  Verifikasi Klaim Lupa Absen Masuk ({pendingLupaAbsenList.length})
+                </h3>
+                <p className="text-[10px] text-amber-100/70 leading-relaxed">
+                  Default tercatat <b>1/2 Hari</b>. Klik <b>ACC (+15m Telat)</b> hanya jika karyawan sudah konfirmasi & terbukti hadir pagi/tepat shift.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+            {pendingLupaAbsenList.map((item, idx) => (
+              <div
+                key={`${item.nama}_${item.tanggal}_${idx}`}
+                className="p-3 rounded-2xl bg-black/30 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-bold text-white">{item.nama}</span>
+                    <span className="px-2 py-0.5 rounded-md bg-white/10 text-[9px] font-semibold text-emerald-300 uppercase">
+                      {item.cabang}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-[9px] font-semibold text-amber-200 uppercase">
+                      Shift {item.shift}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-white/60">
+                    Tanggal: <b className="text-white/90">{item.tanggal}</b> • Status Sementara:{' '}
+                    <b className="text-rose-300">1/2 Hari ({item.jamSementara})</b>
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isSyncing}
+                    onClick={() => handleVerifyLupaAbsen(item, 'acc')}
+                    className="px-3 py-2 rounded-xl bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold uppercase tracking-wider active:scale-95 transition-all"
+                  >
+                    ACC Jadi Telat ({item.accTime})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSyncing}
+                    onClick={() => handleVerifyLupaAbsen(item, 'reject')}
+                    className="px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-rose-200 text-[10px] font-bold uppercase tracking-wider active:scale-95 transition-all"
+                  >
+                    Tolak (Tetap 1/2 Hari)
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
     {/* CONTENT AREA */}
       {!selectedStat && (
@@ -2912,6 +3299,301 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                   }
                 </div>
                 
+                {/* PANEL GRAFIK PERBANDINGAN CABANG (3 MODE SWITCH: TOTAL GABUNGAN | JASA TREATMENT | PENJUALAN PRODUK) */}
+                {!(loading || isSyncing || loadingSalary) && dashboardData.gajiStats.length > 0 && (() => {
+                  const statsList = dashboardData.gajiStats;
+                  const bMap = new Map<string, {
+                    cabang: string;
+                    jumlahKaryawan: number;
+                    omsetTotal: number;
+                    omsetLayanan: number;
+                    omsetProduk: number;
+                    gajiTotal: number;
+                    gajiTreatment: number;
+                    gajiKehadiranNet: number;
+                    pointRp: number;
+                    komisiLayananPlusTambahan: number;
+                    komisiProduk: number;
+                    productsSold: number;
+                  }>();
+
+                  statsList.forEach((emp: any) => {
+                    const cab = emp.cabang || 'Utama';
+                    if (!bMap.has(cab)) {
+                      bMap.set(cab, {
+                        cabang: cab,
+                        jumlahKaryawan: 0,
+                        omsetTotal: 0,
+                        omsetLayanan: 0,
+                        omsetProduk: 0,
+                        gajiTotal: 0,
+                        gajiTreatment: 0,
+                        gajiKehadiranNet: 0,
+                        pointRp: 0,
+                        komisiLayananPlusTambahan: 0,
+                        komisiProduk: 0,
+                        productsSold: 0
+                      });
+                    }
+                    const b = bMap.get(cab)!;
+                    const empKomProd = emp.komisi_produk || 0;
+                    const empKomLay = (emp.komisi_layanan || 0) + (emp.komisi_tambahan || 0);
+                    const empPointRp = emp.point_rp || 0;
+                    const empGajiTotal = emp.gaji_aktual || 0;
+                    const empGajiTreatment = emp.gaji_treatment_all !== undefined ? emp.gaji_treatment_all : Math.max(0, empGajiTotal - empKomProd);
+                    const empGajiKehadiran = emp.gaji_kehadiran_net !== undefined ? emp.gaji_kehadiran_net : Math.max(0, empGajiTreatment - empPointRp - empKomLay);
+
+                    b.jumlahKaryawan += 1;
+                    b.omsetTotal += emp.total_omset || 0;
+                    b.omsetLayanan += emp.total_omset_layanan || 0;
+                    b.omsetProduk += emp.total_omset_produk || 0;
+                    b.gajiTotal += empGajiTotal;
+                    b.gajiTreatment += empGajiTreatment;
+                    b.gajiKehadiranNet += empGajiKehadiran;
+                    b.pointRp += empPointRp;
+                    b.komisiLayananPlusTambahan += empKomLay;
+                    b.komisiProduk += empKomProd;
+                    b.productsSold += emp.total_products_sold || 0;
+                  });
+
+                  const branches = Array.from(bMap.values()).map(b => {
+                    const activeOmset =
+                      omsetChartMode === 'total'
+                        ? b.omsetTotal
+                        : omsetChartMode === 'treatment'
+                        ? b.omsetLayanan
+                        : b.omsetProduk;
+                    const activeCost =
+                      omsetChartMode === 'total'
+                        ? b.gajiTotal
+                        : omsetChartMode === 'treatment'
+                        ? b.gajiTreatment
+                        : b.komisiProduk;
+                    const rasio = activeOmset > 0 ? (activeCost / activeOmset) * 100 : 0;
+                    const margin = activeOmset - activeCost;
+                    const mult = activeCost > 0 ? activeOmset / activeCost : 0;
+                    return { ...b, activeOmset, activeCost, rasio, margin, mult };
+                  }).sort((a, b) => b.activeOmset - a.activeOmset);
+
+                  const maxVal = Math.max(
+                    ...branches.map(b => Math.max(b.activeOmset, b.activeCost)),
+                    1
+                  );
+
+                  const healthyThreshold = omsetChartMode === 'produk' ? 12 : 35;
+                  const warnThreshold = omsetChartMode === 'produk' ? 20 : 50;
+
+                  const modeTitle =
+                    omsetChartMode === 'total'
+                      ? 'Gaji Aktual Total vs Omset Total'
+                      : omsetChartMode === 'treatment'
+                      ? 'Gaji + Point + Komisi Treatment vs Omset Treatment'
+                      : 'Komisi Produk vs Omset Penjualan Produk';
+
+                  const costLabel =
+                    omsetChartMode === 'total'
+                      ? 'Total Gaji Aktual'
+                      : omsetChartMode === 'treatment'
+                      ? 'Gaji + Point + Komisi Treatment'
+                      : 'Total Komisi Produk';
+
+                  const omsetLabel =
+                    omsetChartMode === 'total'
+                      ? 'Total Omset (Jasa + Produk)'
+                      : omsetChartMode === 'treatment'
+                      ? 'Omset Jasa Treatment'
+                      : 'Omset Produk Retail';
+
+                  return (
+                    <div className="bg-white/[0.03] backdrop-blur-3xl border border-white/10 rounded-[32px] p-5 mb-6 space-y-4 shadow-2xl mx-1">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-9 h-9 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                            <BarChart3 size={18} />
+                          </div>
+                          <div>
+                            <h3 className="text-xs font-bold uppercase tracking-wider text-white">
+                              Grafik Analisa Per Cabang
+                            </h3>
+                            <p className="text-[10px] text-emerald-300/80 font-medium mt-0.5">
+                              {modeTitle} • {filterMonths.size > 1 ? `${filterMonths.size} Bulan` : getMonthLabel(Array.from(filterMonths)[0])}
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('omset')}
+                          className="self-start sm:self-auto px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[9px] font-bold uppercase tracking-widest text-emerald-300 transition-all"
+                        >
+                          Detail Per Karyawan →
+                        </button>
+                      </div>
+
+                      {/* 3-TAB MODE SWITCHER */}
+                      <div className="grid grid-cols-3 gap-1.5 p-1 bg-black/30 rounded-2xl border border-white/5">
+                        {[
+                          { id: 'total', label: '1. Total Gabungan', sub: 'Gaji Total vs Omset Total' },
+                          { id: 'treatment', label: '2. Jasa Treatment', sub: 'Gaji+Point+Komisi vs Jasa' },
+                          { id: 'produk', label: '3. Produk Retail', sub: 'Komisi Produk vs Produk' }
+                        ].map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setOmsetChartMode(tab.id as any)}
+                            className={`py-2.5 px-2 rounded-xl text-center transition-all ${
+                              omsetChartMode === tab.id
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-lg'
+                                : 'text-white/40 hover:text-white/70'
+                            }`}
+                          >
+                            <span className="text-[10px] font-bold uppercase tracking-wider block leading-tight">
+                              {tab.label}
+                            </span>
+                            <span className="text-[8px] opacity-70 hidden sm:block mt-0.5">
+                              {tab.sub}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* VISUAL COMPARATIVE BAR CHART PER CABANG */}
+                      <div className="space-y-4 pt-1">
+                        {branches.map((b) => {
+                          const omsetPct = Math.min(100, Math.max(3, (b.activeOmset / maxVal) * 100));
+                          const costPct = Math.min(100, Math.max(3, (b.activeCost / maxVal) * 100));
+                          const gajiBaseShare = b.activeCost > 0 ? (b.gajiKehadiranNet / b.activeCost) * 100 : 100;
+                          const pointShare = b.activeCost > 0 ? (b.pointRp / b.activeCost) * 100 : 0;
+                          const komisiShare = Math.max(0, 100 - gajiBaseShare - pointShare);
+
+                          return (
+                            <div
+                              key={b.cabang}
+                              className="p-4 rounded-2xl bg-black/25 border border-white/5 space-y-3"
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs font-bold uppercase tracking-wider text-white">
+                                    Cabang {b.cabang}
+                                  </span>
+                                  <span className="text-[9px] text-white/40">
+                                    ({b.jumlahKaryawan} Staf{omsetChartMode === 'produk' ? ` • ${b.productsSold} Pcs` : ''})
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`px-2.5 py-0.5 rounded-full text-[9px] font-bold border ${
+                                      b.activeOmset === 0
+                                        ? 'bg-white/5 text-white/40 border-white/10'
+                                        : b.rasio <= healthyThreshold
+                                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                        : b.rasio <= warnThreshold
+                                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                        : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                    }`}
+                                  >
+                                    Rasio Beban: {b.activeOmset > 0 ? `${b.rasio.toFixed(1)}%` : '0%'}
+                                  </span>
+                                  {b.activeCost > 0 && b.activeOmset > 0 && (
+                                    <span className="text-[9px] font-mono text-blue-300">
+                                      {b.mult.toFixed(2)}x Lipat
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* BAR 1: OMSET */}
+                              <div className="space-y-1">
+                                <div className="flex justify-between text-[10px]">
+                                  <span className="text-white/50">{omsetLabel}</span>
+                                  <span className="font-mono font-bold text-emerald-400">
+                                    Rp {b.activeOmset.toLocaleString('id-ID')}
+                                  </span>
+                                </div>
+                                <div className="w-full h-3 bg-white/5 rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-500"
+                                    style={{ width: `${b.activeOmset > 0 ? omsetPct : 0}%` }}
+                                  />
+                                </div>
+                              </div>
+
+                              {/* BAR 2: BEBAN GAJI / KOMISI (STACKED BREAKDOWN) */}
+                              <div className="space-y-1">
+                                <div className="flex justify-between text-[10px]">
+                                  <span className="text-white/50">{costLabel}</span>
+                                  <span className="font-mono font-bold text-white">
+                                    Rp {b.activeCost.toLocaleString('id-ID')}
+                                  </span>
+                                </div>
+                                <div className="w-full h-3 bg-white/5 rounded-full overflow-hidden">
+                                  {omsetChartMode === 'produk' ? (
+                                    <div
+                                      className="h-full bg-gradient-to-r from-amber-500 to-orange-400 rounded-full transition-all duration-500"
+                                      style={{ width: `${b.activeCost > 0 ? costPct : 0}%` }}
+                                    />
+                                  ) : (
+                                    <div
+                                      className="h-full flex rounded-full overflow-hidden transition-all duration-500"
+                                      style={{ width: `${b.activeCost > 0 ? costPct : 0}%` }}
+                                    >
+                                      <div
+                                        className="h-full bg-indigo-400"
+                                        style={{ width: `${gajiBaseShare}%` }}
+                                        title={`Gaji & Kehadiran: Rp ${b.gajiKehadiranNet.toLocaleString('id-ID')}`}
+                                      />
+                                      <div
+                                        className="h-full bg-sky-400"
+                                        style={{ width: `${pointShare}%` }}
+                                        title={`Point: Rp ${b.pointRp.toLocaleString('id-ID')}`}
+                                      />
+                                      <div
+                                        className="h-full bg-amber-400"
+                                        style={{ width: `${komisiShare}%` }}
+                                        title={`Komisi: Rp ${(b.activeCost - b.gajiKehadiranNet - b.pointRp).toLocaleString('id-ID')}`}
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* RINCIAN KOMPONEN & SELISIH MARGIN */}
+                              <div className="pt-2 border-t border-white/5 flex flex-wrap items-center justify-between gap-2 text-[9px]">
+                                {omsetChartMode !== 'produk' ? (
+                                  <div className="flex flex-wrap items-center gap-3 text-white/60">
+                                    <span className="flex items-center gap-1">
+                                      <span className="w-2 h-2 rounded-full bg-indigo-400 inline-block" />
+                                      Gaji/Hadir: <b className="text-white">Rp {b.gajiKehadiranNet.toLocaleString('id-ID')}</b>
+                                    </span>
+                                    <span className="flex items-center gap-1">
+                                      <span className="w-2 h-2 rounded-full bg-sky-400 inline-block" />
+                                      Point: <b className="text-white">Rp {b.pointRp.toLocaleString('id-ID')}</b>
+                                    </span>
+                                    <span className="flex items-center gap-1">
+                                      <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" />
+                                      Komisi: <b className="text-white">Rp {(omsetChartMode === 'treatment' ? b.komisiLayananPlusTambahan : b.komisiLayananPlusTambahan + b.komisiProduk).toLocaleString('id-ID')}</b>
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <div className="text-white/60">
+                                    Total Produk Terjual: <b className="text-white">{b.productsSold} Pcs</b>
+                                  </div>
+                                )}
+                                <div className="font-mono">
+                                  <span className="text-white/40 mr-1">Selisih:</span>
+                                  <b className={b.margin >= 0 ? 'text-emerald-300' : 'text-rose-400'}>
+                                    {b.margin >= 0 ? '+' : '-'}Rp {Math.abs(b.margin).toLocaleString('id-ID')}
+                                  </b>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                <div className="grid grid-cols-2 gap-3 pb-8 px-1">
                    { (loading || isSyncing || loadingSalary) ? 
                       [...Array(6)].map((_, i) => (
@@ -3044,6 +3726,45 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                 </div>
               </div>
 
+              {/* 3-TAB MODE SWITCHER DI ATAS HALAMAN OMSET VS GAJI */}
+              <div className="grid grid-cols-3 gap-2 p-1.5 bg-white/[0.03] backdrop-blur-3xl rounded-[24px] border border-white/10">
+                {[
+                  {
+                    id: 'total',
+                    title: '1. Total Gabungan',
+                    desc: 'Gaji Total vs Omset Total'
+                  },
+                  {
+                    id: 'treatment',
+                    title: '2. Jasa Treatment',
+                    desc: 'Gaji + Point + Komisi vs Jasa'
+                  },
+                  {
+                    id: 'produk',
+                    title: '3. Produk Retail',
+                    desc: 'Komisi Produk vs Omset Produk'
+                  }
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setOmsetChartMode(tab.id as any)}
+                    className={`py-3 px-2 rounded-[18px] text-center transition-all ${
+                      omsetChartMode === tab.id
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-xl'
+                        : 'text-white/40 hover:text-white/70'
+                    }`}
+                  >
+                    <span className="text-[10px] font-bold uppercase tracking-wider block leading-tight">
+                      {tab.title}
+                    </span>
+                    <span className="text-[8px] opacity-75 block mt-0.5">
+                      {tab.desc}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
               {(loading || isSyncing || loadingSalary) ? (
                 <div className="space-y-4">
                   <SkeletonItem className="w-full h-44 rounded-[32px]" />
@@ -3055,17 +3776,80 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                 </div>
               ) : (() => {
                 const statsList = dashboardData.gajiStats;
+
+                const getEmpActiveMetrics = (emp: any) => {
+                  const komProd = emp.komisi_produk || 0;
+                  const komLayPlusTamb = (emp.komisi_layanan || 0) + (emp.komisi_tambahan || 0);
+                  const pointRp = emp.point_rp || 0;
+                  const gajiTotal = emp.gaji_aktual || 0;
+                  const gajiTreatment =
+                    emp.gaji_treatment_all !== undefined
+                      ? emp.gaji_treatment_all
+                      : Math.max(0, gajiTotal - komProd);
+                  const gajiKehadiran =
+                    emp.gaji_kehadiran_net !== undefined
+                      ? emp.gaji_kehadiran_net
+                      : Math.max(0, gajiTreatment - pointRp - komLayPlusTamb);
+
+                  const activeOmset =
+                    omsetChartMode === 'total'
+                      ? emp.total_omset || 0
+                      : omsetChartMode === 'treatment'
+                      ? emp.total_omset_layanan || 0
+                      : emp.total_omset_produk || 0;
+
+                  const activeCost =
+                    omsetChartMode === 'total'
+                      ? gajiTotal
+                      : omsetChartMode === 'treatment'
+                      ? gajiTreatment
+                      : komProd;
+
+                  const activeMargin = activeOmset - activeCost;
+                  const activeRasio = activeOmset > 0 ? (activeCost / activeOmset) * 100 : 0;
+                  const activeMult = activeCost > 0 ? activeOmset / activeCost : 0;
+
+                  return {
+                    activeOmset,
+                    activeCost,
+                    activeMargin,
+                    activeRasio,
+                    activeMult,
+                    gajiKehadiran,
+                    pointRp,
+                    komLayPlusTamb,
+                    komProd
+                  };
+                };
+
                 const totalOmsetLayanan = statsList.reduce((s, e) => s + (e.total_omset_layanan || 0), 0);
                 const totalOmsetProduk = statsList.reduce((s, e) => s + (e.total_omset_produk || 0), 0);
-                const totalOmsetAll = totalOmsetLayanan + totalOmsetProduk;
-                const totalGajiAll = statsList.reduce((s, e) => s + (e.gaji_aktual || 0), 0);
-                const timPenghasilOmset = statsList.filter(e => (e.total_omset || 0) > 0);
-                const totalGajiPenghasilOmset = timPenghasilOmset.reduce((s, e) => s + (e.gaji_aktual || 0), 0);
+                const totalActiveOmsetAll = statsList.reduce((s, e) => s + getEmpActiveMetrics(e).activeOmset, 0);
+                const totalActiveCostAll = statsList.reduce((s, e) => s + getEmpActiveMetrics(e).activeCost, 0);
+                const timPenghasilOmset = statsList.filter(e => getEmpActiveMetrics(e).activeOmset > 0);
+                const totalCostPenghasilOmset = timPenghasilOmset.reduce((s, e) => s + getEmpActiveMetrics(e).activeCost, 0);
 
-                const marginAll = totalOmsetAll - totalGajiAll;
-                const rasioAll = totalOmsetAll > 0 ? (totalGajiAll / totalOmsetAll) * 100 : 0;
-                const rasioTimOmset = totalOmsetAll > 0 ? (totalGajiPenghasilOmset / totalOmsetAll) * 100 : 0;
-                const multiplierAll = totalGajiAll > 0 ? totalOmsetAll / totalGajiAll : 0;
+                const marginAll = totalActiveOmsetAll - totalActiveCostAll;
+                const rasioAll = totalActiveOmsetAll > 0 ? (totalActiveCostAll / totalActiveOmsetAll) * 100 : 0;
+                const rasioTimOmset = totalActiveOmsetAll > 0 ? (totalCostPenghasilOmset / totalActiveOmsetAll) * 100 : 0;
+                const multiplierAll = totalActiveCostAll > 0 ? totalActiveOmsetAll / totalActiveCostAll : 0;
+
+                const healthyThreshold = omsetChartMode === 'produk' ? 12 : 35;
+                const warnThreshold = omsetChartMode === 'produk' ? 20 : 50;
+
+                const omsetLabelTitle =
+                  omsetChartMode === 'total'
+                    ? 'Total Omset (Jasa + Produk)'
+                    : omsetChartMode === 'treatment'
+                    ? 'Omset Jasa Treatment'
+                    : 'Omset Produk Retail';
+
+                const costLabelTitle =
+                  omsetChartMode === 'total'
+                    ? 'Total Gaji Aktual'
+                    : omsetChartMode === 'treatment'
+                    ? 'Gaji + Point + Komisi Treatment'
+                    : 'Total Komisi Produk';
 
                 // Branch aggregation
                 const branchMap = new Map<string, {
@@ -3076,6 +3860,13 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                   omsetProduk: number;
                   totalOmset: number;
                   totalGaji: number;
+                  activeOmset: number;
+                  activeCost: number;
+                  gajiKehadiranNet: number;
+                  pointRp: number;
+                  komisiLayananPlusTambahan: number;
+                  komisiProduk: number;
+                  productsSold: number;
                 }>();
 
                 statsList.forEach(emp => {
@@ -3088,41 +3879,62 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                       omsetLayanan: 0,
                       omsetProduk: 0,
                       totalOmset: 0,
-                      totalGaji: 0
+                      totalGaji: 0,
+                      activeOmset: 0,
+                      activeCost: 0,
+                      gajiKehadiranNet: 0,
+                      pointRp: 0,
+                      komisiLayananPlusTambahan: 0,
+                      komisiProduk: 0,
+                      productsSold: 0
                     });
                   }
                   const b = branchMap.get(cab)!;
+                  const m = getEmpActiveMetrics(emp);
                   b.jumlahKaryawan += 1;
-                  if ((emp.total_omset || 0) > 0) b.jumlahPenghasilOmset += 1;
+                  if (m.activeOmset > 0) b.jumlahPenghasilOmset += 1;
                   b.omsetLayanan += emp.total_omset_layanan || 0;
                   b.omsetProduk += emp.total_omset_produk || 0;
                   b.totalOmset += emp.total_omset || 0;
                   b.totalGaji += emp.gaji_aktual || 0;
+                  b.activeOmset += m.activeOmset;
+                  b.activeCost += m.activeCost;
+                  b.gajiKehadiranNet += m.gajiKehadiran;
+                  b.pointRp += m.pointRp;
+                  b.komisiLayananPlusTambahan += m.komLayPlusTamb;
+                  b.komisiProduk += m.komProd;
+                  b.productsSold += emp.total_products_sold || 0;
                 });
 
                 const branchStats = Array.from(branchMap.values()).map(b => ({
                   ...b,
-                  margin: b.totalOmset - b.totalGaji,
-                  rasio: b.totalOmset > 0 ? (b.totalGaji / b.totalOmset) * 100 : 0,
-                  multiplier: b.totalGaji > 0 ? b.totalOmset / b.totalGaji : 0
-                })).sort((a, b) => b.totalOmset - a.totalOmset);
+                  margin: b.activeOmset - b.activeCost,
+                  rasio: b.activeOmset > 0 ? (b.activeCost / b.activeOmset) * 100 : 0,
+                  multiplier: b.activeCost > 0 ? b.activeOmset / b.activeCost : 0
+                })).sort((a, b) => b.activeOmset - a.activeOmset);
+
+                const maxBranchVal = Math.max(
+                  ...branchStats.map(b => Math.max(b.activeOmset, b.activeCost)),
+                  1
+                );
 
                 const sortedEmployees = [...statsList].sort((a, b) => {
-                  if (omsetSort === 'omset_tinggi') return (b.total_omset || 0) - (a.total_omset || 0);
+                  const mA = getEmpActiveMetrics(a);
+                  const mB = getEmpActiveMetrics(b);
+                  if (omsetSort === 'omset_tinggi') return mB.activeOmset - mA.activeOmset;
                   if (omsetSort === 'efisien') {
-                    // Prioritize employees who generated omset with lowest salary-to-omset ratio
-                    if ((a.total_omset || 0) > 0 && (b.total_omset || 0) === 0) return -1;
-                    if ((a.total_omset || 0) === 0 && (b.total_omset || 0) > 0) return 1;
-                    if ((a.total_omset || 0) > 0 && (b.total_omset || 0) > 0) {
-                      return a.rasio_gaji_omset - b.rasio_gaji_omset;
+                    if (mA.activeOmset > 0 && mB.activeOmset === 0) return -1;
+                    if (mA.activeOmset === 0 && mB.activeOmset > 0) return 1;
+                    if (mA.activeOmset > 0 && mB.activeOmset > 0) {
+                      return mA.activeRasio - mB.activeRasio;
                     }
-                    return a.gaji_aktual - b.gaji_aktual;
+                    return mA.activeCost - mB.activeCost;
                   }
                   if (omsetSort === 'beban_tinggi') {
-                    return a.margin_kontribusi - b.margin_kontribusi;
+                    return mA.activeMargin - mB.activeMargin;
                   }
-                  if (omsetSort === 'gaji_tinggi') return b.gaji_aktual - a.gaji_aktual;
-                  return (b.total_omset || 0) - (a.total_omset || 0);
+                  if (omsetSort === 'gaji_tinggi') return mB.activeCost - mA.activeCost;
+                  return mB.activeOmset - mA.activeOmset;
                 });
 
                 return (
@@ -3136,7 +3948,9 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                             <BarChart3 size={18} />
                           </div>
                           <div>
-                            <h3 className="text-xs font-medium uppercase tracking-[0.2em] text-white">Ringkasan Keseluruhan</h3>
+                            <h3 className="text-xs font-medium uppercase tracking-[0.2em] text-white">
+                              Ringkasan ({omsetChartMode === 'total' ? 'Total Gabungan' : omsetChartMode === 'treatment' ? 'Khusus Jasa Treatment' : 'Khusus Produk Retail'})
+                            </h3>
                             <p className="text-[9px] text-white/40 uppercase tracking-widest mt-0.5">
                               {statsList.length} Karyawan ({timPenghasilOmset.length} Penghasil Omset)
                             </p>
@@ -3144,22 +3958,22 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                         </div>
                         <div className="text-right">
                           <span className={`px-3 py-1 rounded-full text-[10px] font-medium uppercase tracking-wider border ${
-                            rasioAll <= 35
+                            rasioAll <= healthyThreshold
                               ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                              : rasioAll <= 50
+                              : rasioAll <= warnThreshold
                               ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                               : 'bg-red-500/15 text-red-400 border-red-500/30'
                           }`}>
-                            Rasio Gaji: {rasioAll.toFixed(1)}%
+                            Rasio Beban: {rasioAll.toFixed(1)}%
                           </span>
                         </div>
                       </div>
 
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                         <div className="bg-white/[0.03] border border-white/5 rounded-2xl p-4">
-                          <span className="text-[8px] font-medium text-white/40 uppercase tracking-widest block mb-1">Total Omset</span>
+                          <span className="text-[8px] font-medium text-white/40 uppercase tracking-widest block mb-1">{omsetLabelTitle}</span>
                           <span className="text-base sm:text-lg font-medium text-emerald-400 italic block">
-                            Rp {totalOmsetAll.toLocaleString('id-ID')}
+                            Rp {totalActiveOmsetAll.toLocaleString('id-ID')}
                           </span>
                           <span className="text-[8px] text-white/30 block mt-1">
                             Treatment: Rp {totalOmsetLayanan.toLocaleString('id-ID')} | Produk: Rp {totalOmsetProduk.toLocaleString('id-ID')}
@@ -3167,17 +3981,17 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                         </div>
 
                         <div className="bg-white/[0.03] border border-white/5 rounded-2xl p-4">
-                          <span className="text-[8px] font-medium text-white/40 uppercase tracking-widest block mb-1">Total Gaji Aktual</span>
+                          <span className="text-[8px] font-medium text-white/40 uppercase tracking-widest block mb-1">{costLabelTitle}</span>
                           <span className="text-base sm:text-lg font-medium text-white italic block">
-                            Rp {totalGajiAll.toLocaleString('id-ID')}
+                            Rp {totalActiveCostAll.toLocaleString('id-ID')}
                           </span>
                           <span className="text-[8px] text-white/30 block mt-1">
-                            Tim Produksi: Rp {totalGajiPenghasilOmset.toLocaleString('id-ID')} ({rasioTimOmset.toFixed(1)}%)
+                            Tim Produksi: Rp {totalCostPenghasilOmset.toLocaleString('id-ID')} ({rasioTimOmset.toFixed(1)}%)
                           </span>
                         </div>
 
                         <div className="bg-white/[0.03] border border-white/5 rounded-2xl p-4">
-                          <span className="text-[8px] font-medium text-white/40 uppercase tracking-widest block mb-1">Selisih (Omset - Gaji)</span>
+                          <span className="text-[8px] font-medium text-white/40 uppercase tracking-widest block mb-1">Selisih (Omset - Beban)</span>
                           <span className={`text-base sm:text-lg font-medium italic block ${marginAll >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                             {marginAll >= 0 ? '+' : '-'}Rp {Math.abs(marginAll).toLocaleString('id-ID')}
                           </span>
@@ -3189,10 +4003,10 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                         <div className="bg-white/[0.03] border border-white/5 rounded-2xl p-4">
                           <span className="text-[8px] font-medium text-white/40 uppercase tracking-widest block mb-1">Produktifitas (ROI)</span>
                           <span className="text-base sm:text-lg font-medium text-blue-400 italic block">
-                            {multiplierAll.toFixed(2)}x Lipat Gaji
+                            {multiplierAll.toFixed(2)}x Lipat
                           </span>
                           <span className="text-[8px] text-white/30 block mt-1">
-                            Rasio Beban Gaji: {rasioAll.toFixed(1)}% dari Omset
+                            Rasio Beban: {rasioAll.toFixed(1)}% dari Omset
                           </span>
                         </div>
                       </div>
@@ -3200,31 +4014,37 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                       {/* Visual Bar Gaji vs Omset */}
                       <div className="space-y-1.5 pt-1">
                         <div className="flex justify-between text-[9px] uppercase tracking-widest text-white/50">
-                          <span>Porsi Gaji ({rasioAll.toFixed(1)}%)</span>
+                          <span>Porsi Beban ({rasioAll.toFixed(1)}%)</span>
                           <span>Margin Omset ({Math.max(0, 100 - rasioAll).toFixed(1)}%)</span>
                         </div>
                         <div className="w-full h-2.5 bg-emerald-500/20 rounded-full overflow-hidden flex">
                           <div
-                            className={`h-full transition-all duration-500 ${rasioAll <= 35 ? 'bg-emerald-400' : rasioAll <= 50 ? 'bg-amber-400' : 'bg-red-400'}`}
+                            className={`h-full transition-all duration-500 ${rasioAll <= healthyThreshold ? 'bg-emerald-400' : rasioAll <= warnThreshold ? 'bg-amber-400' : 'bg-red-400'}`}
                             style={{ width: `${Math.min(100, Math.max(2, rasioAll))}%` }}
                           />
                         </div>
                       </div>
                     </div>
 
-                    {/* 2. PERBANDINGAN PER CABANG */}
+                    {/* 2. GRAFIK & PERBANDINGAN PER CABANG */}
                     <div className="space-y-3">
                       <div className="flex items-center justify-between px-2">
                         <div className="flex items-center gap-2">
                           <Building2 size={14} className="text-emerald-400" />
-                          <h3 className="text-xs font-medium uppercase tracking-[0.2em] text-white">Perbandingan Per Cabang</h3>
+                          <h3 className="text-xs font-medium uppercase tracking-[0.2em] text-white">Grafik Perbandingan Per Cabang</h3>
                         </div>
-                        <span className="text-[9px] text-white/40 uppercase tracking-widest">Klik cabang untuk filter</span>
+                        <span className="text-[9px] text-white/40 uppercase tracking-widest">Klik kartu cabang untuk filter</span>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         {branchStats.map((b, idx) => {
                           const isOnlyThisBranch = selectedBranches.size === 1 && selectedBranches.has(b.cabang);
+                          const omsetPct = Math.min(100, Math.max(3, (b.activeOmset / maxBranchVal) * 100));
+                          const costPct = Math.min(100, Math.max(3, (b.activeCost / maxBranchVal) * 100));
+                          const gajiBaseShare = b.activeCost > 0 ? (b.gajiKehadiranNet / b.activeCost) * 100 : 100;
+                          const pointShare = b.activeCost > 0 ? (b.pointRp / b.activeCost) * 100 : 0;
+                          const komisiShare = Math.max(0, 100 - gajiBaseShare - pointShare);
+
                           return (
                             <motion.div
                               key={b.cabang}
@@ -3244,48 +4064,90 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                                 <div>
                                   <span className="text-[9px] text-white/30 uppercase tracking-widest">Cabang #{idx + 1}</span>
                                   <h4 className="text-sm font-medium text-white uppercase tracking-wider mt-0.5">{b.cabang}</h4>
-                                  <p className="text-[9px] text-white/40 mt-0.5">{b.jumlahKaryawan} Karyawan</p>
+                                  <p className="text-[9px] text-white/40 mt-0.5">
+                                    {b.jumlahKaryawan} Karyawan{omsetChartMode === 'produk' ? ` • ${b.productsSold} Pcs Produk` : ''}
+                                  </p>
                                 </div>
                                 <div className="text-right">
                                   <span className={`px-2.5 py-1 rounded-full text-[9px] font-medium border ${
-                                    b.totalOmset === 0
+                                    b.activeOmset === 0
                                       ? 'bg-white/5 text-white/40 border-white/10'
-                                      : b.rasio <= 35
+                                      : b.rasio <= healthyThreshold
                                       ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                                      : b.rasio <= 50
+                                      : b.rasio <= warnThreshold
                                       ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                                       : 'bg-red-500/15 text-red-400 border-red-500/30'
                                   }`}>
-                                    {b.totalOmset > 0 ? `${b.rasio.toFixed(1)}% Gaji` : 'Non-Omset'}
+                                    {b.activeOmset > 0 ? `${b.rasio.toFixed(1)}% Beban` : 'Non-Omset'}
                                   </span>
-                                  {b.totalOmset > 0 && (
-                                    <p className="text-[9px] text-blue-400 font-mono mt-1">{b.multiplier.toFixed(2)}x Gaji</p>
+                                  {b.activeOmset > 0 && b.activeCost > 0 && (
+                                    <p className="text-[9px] text-blue-400 font-mono mt-1">{b.multiplier.toFixed(2)}x Lipat</p>
                                   )}
                                 </div>
                               </div>
 
-                              <div className="space-y-2 pt-2 border-t border-white/5 text-xs">
-                                <div className="flex justify-between items-center">
-                                  <span className="text-[10px] text-white/40 uppercase tracking-wider">Omset</span>
-                                  <span className="font-mono font-medium text-emerald-400">Rp {b.totalOmset.toLocaleString('id-ID')}</span>
+                              {/* VISUAL BAR COMPARISON OMSET VS BEBAN */}
+                              <div className="space-y-2.5 pt-2 border-t border-white/5">
+                                <div className="space-y-1">
+                                  <div className="flex justify-between items-center text-xs">
+                                    <span className="text-[10px] text-white/50">{omsetLabelTitle}</span>
+                                    <span className="font-mono font-medium text-emerald-400">Rp {b.activeOmset.toLocaleString('id-ID')}</span>
+                                  </div>
+                                  <div className="w-full h-2.5 bg-white/5 rounded-full overflow-hidden">
+                                    <div
+                                      className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-500"
+                                      style={{ width: `${b.activeOmset > 0 ? omsetPct : 0}%` }}
+                                    />
+                                  </div>
                                 </div>
-                                <div className="flex justify-between items-center">
-                                  <span className="text-[10px] text-white/40 uppercase tracking-wider">Gaji</span>
-                                  <span className="font-mono font-medium text-white">Rp {b.totalGaji.toLocaleString('id-ID')}</span>
+
+                                <div className="space-y-1">
+                                  <div className="flex justify-between items-center text-xs">
+                                    <span className="text-[10px] text-white/50">{costLabelTitle}</span>
+                                    <span className="font-mono font-medium text-white">Rp {b.activeCost.toLocaleString('id-ID')}</span>
+                                  </div>
+                                  <div className="w-full h-2.5 bg-white/5 rounded-full overflow-hidden">
+                                    {omsetChartMode === 'produk' ? (
+                                      <div
+                                        className="h-full bg-gradient-to-r from-amber-500 to-orange-400 rounded-full transition-all duration-500"
+                                        style={{ width: `${b.activeCost > 0 ? costPct : 0}%` }}
+                                      />
+                                    ) : (
+                                      <div
+                                        className="h-full flex rounded-full overflow-hidden transition-all duration-500"
+                                        style={{ width: `${b.activeCost > 0 ? costPct : 0}%` }}
+                                      >
+                                        <div className="h-full bg-indigo-400" style={{ width: `${gajiBaseShare}%` }} />
+                                        <div className="h-full bg-sky-400" style={{ width: `${pointShare}%` }} />
+                                        <div className="h-full bg-amber-400" style={{ width: `${komisiShare}%` }} />
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
-                                <div className="flex justify-between items-center pt-1 border-t border-white/5">
-                                  <span className="text-[10px] text-white/40 uppercase tracking-wider">Selisih</span>
+
+                                {omsetChartMode !== 'produk' && (
+                                  <div className="flex flex-wrap items-center gap-2.5 text-[8.5px] text-white/50 pt-0.5">
+                                    <span className="flex items-center gap-1">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 inline-block" />
+                                      Gaji/Hadir: Rp {b.gajiKehadiranNet.toLocaleString('id-ID')}
+                                    </span>
+                                    <span className="flex items-center gap-1">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-sky-400 inline-block" />
+                                      Point: Rp {b.pointRp.toLocaleString('id-ID')}
+                                    </span>
+                                    <span className="flex items-center gap-1">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400 inline-block" />
+                                      Komisi: Rp {(omsetChartMode === 'treatment' ? b.komisiLayananPlusTambahan : b.komisiLayananPlusTambahan + b.komisiProduk).toLocaleString('id-ID')}
+                                    </span>
+                                  </div>
+                                )}
+
+                                <div className="flex justify-between items-center pt-1.5 border-t border-white/5 text-xs">
+                                  <span className="text-[10px] text-white/40 uppercase tracking-wider">Selisih Bersih</span>
                                   <span className={`font-mono font-medium ${b.margin >= 0 ? 'text-emerald-300' : 'text-red-400'}`}>
                                     {b.margin >= 0 ? '+' : '-'}Rp {Math.abs(b.margin).toLocaleString('id-ID')}
                                   </span>
                                 </div>
-                              </div>
-
-                              <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
-                                <div
-                                  className={`h-full rounded-full ${b.rasio <= 35 ? 'bg-emerald-400' : b.rasio <= 50 ? 'bg-amber-400' : 'bg-red-400'}`}
-                                  style={{ width: `${b.totalOmset > 0 ? Math.min(100, Math.max(4, b.rasio)) : 100}%` }}
-                                />
                               </div>
                             </motion.div>
                           );
@@ -3307,7 +4169,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                             { id: 'omset_tinggi', label: 'Top Omset' },
                             { id: 'efisien', label: 'Paling Efisien (%)' },
                             { id: 'beban_tinggi', label: 'Beban Tertinggi' },
-                            { id: 'gaji_tinggi', label: 'Top Gaji' }
+                            { id: 'gaji_tinggi', label: 'Top Beban/Gaji' }
                           ].map(opt => (
                             <button
                               key={opt.id}
@@ -3326,10 +4188,11 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-8">
                         {sortedEmployees.map((emp, idx) => {
-                          const hasOmset = (emp.total_omset || 0) > 0;
-                          const rasio = emp.rasio_gaji_omset || 0;
-                          const mult = emp.multiplier_omset || 0;
-                          const margin = emp.margin_kontribusi || 0;
+                          const m = getEmpActiveMetrics(emp);
+                          const hasOmset = m.activeOmset > 0;
+                          const rasio = m.activeRasio;
+                          const mult = m.activeMult;
+                          const margin = m.activeMargin;
 
                           return (
                             <motion.div
@@ -3356,36 +4219,40 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                                 <div className="text-right shrink-0">
                                   {hasOmset ? (
                                     <span className={`px-2.5 py-1 rounded-full text-[9px] font-medium border ${
-                                      rasio <= 30
+                                      rasio <= healthyThreshold
                                         ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                                        : rasio <= 50
+                                        : rasio <= warnThreshold
                                         ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                                         : 'bg-red-500/15 text-red-400 border-red-500/30'
                                     }`}>
-                                      Gaji {rasio.toFixed(1)}% Omset
+                                      Beban {rasio.toFixed(1)}% Omset
                                     </span>
                                   ) : (
                                     <span className="px-2.5 py-1 rounded-full text-[8px] font-medium bg-white/5 text-white/30 border border-white/10 uppercase tracking-widest">
                                       Non-Omset / Rp 0
                                     </span>
                                   )}
-                                  {hasOmset && (
-                                    <p className="text-[9px] text-blue-400 font-mono mt-1">{mult.toFixed(2)}x Lipat Gaji</p>
+                                  {hasOmset && m.activeCost > 0 && (
+                                    <p className="text-[9px] text-blue-400 font-mono mt-1">{mult.toFixed(2)}x Lipat</p>
                                   )}
                                 </div>
                               </div>
 
                               <div className="grid grid-cols-3 gap-2 bg-black/20 p-3 rounded-2xl border border-white/[0.04]">
                                 <div>
-                                  <span className="text-[7.5px] text-white/30 uppercase tracking-wider block">Total Omset</span>
+                                  <span className="text-[7.5px] text-white/30 uppercase tracking-wider block">
+                                    {omsetChartMode === 'total' ? 'Total Omset' : omsetChartMode === 'treatment' ? 'Omset Jasa' : 'Omset Produk'}
+                                  </span>
                                   <span className="text-xs font-mono font-medium text-emerald-400 block mt-0.5">
-                                    Rp {(emp.total_omset || 0).toLocaleString('id-ID')}
+                                    Rp {m.activeOmset.toLocaleString('id-ID')}
                                   </span>
                                 </div>
                                 <div>
-                                  <span className="text-[7.5px] text-white/30 uppercase tracking-wider block">Gaji Aktual</span>
+                                  <span className="text-[7.5px] text-white/30 uppercase tracking-wider block">
+                                    {omsetChartMode === 'total' ? 'Gaji Aktual' : omsetChartMode === 'treatment' ? 'Beban Jasa' : 'Komisi Produk'}
+                                  </span>
                                   <span className="text-xs font-mono font-medium text-white block mt-0.5">
-                                    Rp {(emp.gaji_aktual || 0).toLocaleString('id-ID')}
+                                    Rp {m.activeCost.toLocaleString('id-ID')}
                                   </span>
                                 </div>
                                 <div className="text-right">
@@ -3396,10 +4263,16 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                                 </div>
                               </div>
 
-                              {hasOmset && (
-                                <div className="flex justify-between items-center text-[9px] text-white/40 px-1">
-                                  <span>Treatment: Rp {(emp.total_omset_layanan || 0).toLocaleString('id-ID')}</span>
-                                  <span>Produk: Rp {(emp.total_omset_produk || 0).toLocaleString('id-ID')}</span>
+                              {omsetChartMode !== 'produk' ? (
+                                <div className="flex flex-wrap justify-between items-center text-[8.5px] text-white/40 px-1 gap-2">
+                                  <span>Gaji/Hadir: Rp {m.gajiKehadiran.toLocaleString('id-ID')}</span>
+                                  <span>Point: Rp {m.pointRp.toLocaleString('id-ID')}</span>
+                                  <span>Komisi: Rp {(omsetChartMode === 'treatment' ? m.komLayPlusTamb : m.komLayPlusTamb + m.komProd).toLocaleString('id-ID')}</span>
+                                </div>
+                              ) : (
+                                <div className="flex justify-between items-center text-[8.5px] text-white/40 px-1">
+                                  <span>Produk Terjual: {emp.total_products_sold || 0} Pcs</span>
+                                  <span>Komisi Produk: Rp {m.komProd.toLocaleString('id-ID')}</span>
                                 </div>
                               )}
 
@@ -3409,9 +4282,9 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                                   className={`h-full rounded-full transition-all duration-500 ${
                                     !hasOmset
                                       ? 'bg-white/20'
-                                      : rasio <= 30
+                                      : rasio <= healthyThreshold
                                       ? 'bg-emerald-400'
-                                      : rasio <= 50
+                                      : rasio <= warnThreshold
                                       ? 'bg-amber-400'
                                       : 'bg-red-400'
                                   }`}
@@ -3883,6 +4756,30 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                                                             >
                                                                 {checkOut?.Jam || '-:-'}
                                                             </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    const empInfo = employeeData.find(e => (e.Nama || '').toLowerCase().trim() === normalizedSelectedName);
+                                                                    setIzinDialog({
+                                                                        show: true,
+                                                                        isEdit: isIzin,
+                                                                        data: {
+                                                                            tanggal: dateStr,
+                                                                            oldTanggal: dateStr,
+                                                                            keterangan: isIzin ? (izRow?.keterangan || izRow?.Keterangan || izRow?.item || 'Sakit') : 'Sakit',
+                                                                            nama: selectedStat.nama,
+                                                                            email: empInfo?.email || ''
+                                                                        }
+                                                                    });
+                                                                }}
+                                                                className={`text-[9px] font-medium uppercase tracking-wider px-2 py-0.5 rounded-lg border transition-all ${
+                                                                    isIzin
+                                                                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/30 hover:bg-amber-500/30'
+                                                                        : 'bg-white/[0.03] text-amber-400/70 border-white/10 hover:text-amber-300 hover:border-amber-500/30'
+                                                                }`}
+                                                            >
+                                                                {isIzin ? 'Edit Izin' : '+ Sakit/Izin'}
+                                                            </button>
                                                         </div>
                                                 </div>
                                                 {(isHK || isHL || isIzin) && (
@@ -4268,8 +5165,74 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                       </p>
                     </div>
                     <div>
-                      <h5 className="text-[10px] font-medium uppercase text-amber-400/40 tracking-widest mb-2">Hari Izin</h5>
+                      <div className="flex items-center gap-2 mb-2">
+                        <h5 className="text-[10px] font-medium uppercase text-amber-400/60 tracking-widest">Hari Izin / Sakit</h5>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const activePeriod = selectedSalaryStat.month || selectedSalaryStat.periode || Array.from(filterMonths)[0] || new Date().toISOString().slice(0, 7);
+                            const defaultDate = activePeriod === new Date().toISOString().slice(0, 7)
+                              ? new Date().toISOString().slice(0, 10)
+                              : `${activePeriod}-01`;
+                            setIzinDialog({
+                              show: true,
+                              isEdit: false,
+                              data: {
+                                tanggal: defaultDate,
+                                keterangan: "Sakit",
+                                nama: selectedSalaryStat.nama || "",
+                                email: selectedSalaryStat.email || ""
+                              }
+                            });
+                          }}
+                          className="p-1 bg-amber-500/20 text-amber-400 rounded-full hover:bg-amber-500/30 transition-all border border-amber-500/30"
+                          title="Input Izin / Sakit"
+                        >
+                          <Plus size={11} />
+                        </button>
+                      </div>
                       <p className="text-md sm:text-lg font-medium text-amber-400 italic tracking-tighter">{selectedSalaryStat.hariIzinCount || 0} Hari</p>
+                      {(() => {
+                        const empNameLow = (selectedSalaryStat.nama || '').toLowerCase().trim();
+                        const activePeriod = selectedSalaryStat.month || selectedSalaryStat.periode || Array.from(filterMonths)[0] || '';
+                        const empIzins = hariIzin.filter(hi => {
+                          const hiName = (hi.Nama || hi.nama || '').toLowerCase().trim();
+                          const hiDate = parseSheetDate(hi.tanggal || hi.Tanggal);
+                          return hiName === empNameLow && (!activePeriod || hiDate.startsWith(activePeriod));
+                        });
+                        if (empIzins.length === 0) return null;
+                        return (
+                          <div className="mt-2 space-y-1">
+                            {empIzins.map((iz: any, idx: number) => {
+                              const dStr = parseSheetDate(iz.tanggal || iz.Tanggal);
+                              const ket = iz.keterangan || iz.Keterangan || iz.item || 'Sakit';
+                              return (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() =>
+                                    setIzinDialog({
+                                      show: true,
+                                      isEdit: true,
+                                      data: {
+                                        tanggal: dStr,
+                                        oldTanggal: dStr,
+                                        keterangan: ket,
+                                        nama: selectedSalaryStat.nama || '',
+                                        email: selectedSalaryStat.email || ''
+                                      }
+                                    })
+                                  }
+                                  className="w-full flex items-center justify-between text-left px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 text-[10px] text-amber-300 transition-all"
+                                >
+                                  <span className="truncate">{formatIndoDateShort(dStr)} • {ket}</span>
+                                  <Pencil size={10} className="shrink-0 ml-1 opacity-70" />
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
 
@@ -4941,9 +5904,31 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
                 {commissionTab === 'tambahan' && (
                   <div className="space-y-4">
-                    <h4 className="text-[10px] font-semibold uppercase tracking-[0.2em] text-white/40 italic">
-                      KOMISI TAMBAHAN
-                    </h4>
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-[10px] font-semibold uppercase tracking-[0.2em] text-white/40 italic">
+                        KOMISI TAMBAHAN
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setKomisiTambahanDialog({
+                            show: true,
+                            isEdit: false,
+                            data: {
+                              tanggal: new Date().toISOString().slice(0, 10),
+                              item: "",
+                              nominal: "",
+                              email: selectedSalaryStat?.email || "",
+                              nama: selectedSalaryStat?.nama || ""
+                            }
+                          })
+                        }
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 border border-emerald-500/30 text-[10px] font-semibold uppercase tracking-wider transition-all active:scale-95"
+                      >
+                        <Plus size={12} />
+                        <span>Tambah Komisi</span>
+                      </button>
+                    </div>
                     
                     <div className="space-y-3 max-h-[480px] overflow-y-auto no-scrollbar pr-1">
                       {(selectedSalaryStat.komisi_tambahan_list || []).length === 0 ? (
@@ -4952,13 +5937,30 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                         </div>
                       ) : (
                         (selectedSalaryStat.komisi_tambahan_list || []).map((item: any, idx: number) => (
-                          <div
+                          <button
+                            type="button"
                             key={`tambahan-${idx}`}
-                            className="bg-white/[0.02] border border-white/5 rounded-[24px] p-5 flex justify-between items-center hover:bg-white/[0.03] transition-all"
+                            onClick={() => {
+                              const parsedDate = parseSheetDate(item.tanggal);
+                              setKomisiTambahanDialog({
+                                show: true,
+                                isEdit: true,
+                                data: {
+                                  tanggal: /^\d{4}-\d{2}-\d{2}$/.test(parsedDate) ? parsedDate : new Date().toISOString().slice(0, 10),
+                                  item: item.item || item.keterangan || "Komisi Tambahan",
+                                  nominal: String(item.nominal || 0),
+                                  email: selectedSalaryStat?.email || "",
+                                  nama: selectedSalaryStat?.nama || "",
+                                  oldData: item
+                                }
+                              });
+                            }}
+                            className="w-full text-left bg-white/[0.02] border border-white/5 rounded-[24px] p-5 flex justify-between items-center hover:bg-white/[0.06] transition-all group active:scale-[0.99]"
                           >
                             <div className="space-y-1">
-                              <p className="text-xs font-semibold text-white/95">
-                                {item.item || item.keterangan || "Komisi Tambahan"}
+                              <p className="text-xs font-semibold text-white/95 group-hover:text-emerald-300 transition-colors flex items-center gap-1.5">
+                                <span>{item.item || item.keterangan || "Komisi Tambahan"}</span>
+                                <Pencil size={11} className="opacity-40 group-hover:opacity-100" />
                               </p>
                               <p className="text-[10px] text-white/40 font-medium">
                                 {formatIndoDate(item.tanggal)}
@@ -4967,7 +5969,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                             <span className="text-sm font-bold text-emerald-400 font-mono">
                               +Rp {(item.nominal || 0).toLocaleString('id-ID')}
                             </span>
-                          </div>
+                          </button>
                         ))
                       )}
                     </div>
@@ -5284,6 +6286,207 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                    </div>
                 </div>
              </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* IZIN / SAKIT MODAL */}
+      <AnimatePresence>
+        {izinDialog.show && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[210] flex items-center justify-center bg-black/70 backdrop-blur-sm p-6"
+            onClick={() => setIzinDialog(prev => ({ ...prev, show: false }))}
+          >
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0, y: 20 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.9, opacity: 0, y: 20 }}
+              className="w-full max-w-sm !bg-zinc-900/95 !backdrop-blur-3xl !rounded-[28px] p-6 shadow-2xl border border-amber-500/20"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-5 opacity-50" />
+              <h3 className="text-amber-400 font-medium uppercase text-[10px] mb-1 tracking-[0.25em] text-center italic">
+                {izinDialog.isEdit ? "Edit Izin / Sakit" : "Input Izin / Sakit"}
+              </h3>
+              <p className="text-[11px] text-white/60 text-center mb-5 font-medium border-b border-white/10 pb-3">
+                {izinDialog.data.nama}
+              </p>
+
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[8px] font-medium text-amber-400 uppercase tracking-[0.25em] ml-1">Kategori Cepat</label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {["Sakit", "Sakit (Surat Dokter)", "Izin Keluarga"].map(preset => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setIzinDialog(prev => ({ ...prev, data: { ...prev.data, keterangan: preset } }))}
+                        className={`py-2 px-2 rounded-xl text-[9px] font-medium border transition-all ${
+                          izinDialog.data.keterangan === preset
+                            ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                            : 'bg-white/5 border-white/10 text-white/60 hover:text-white'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[8px] font-medium text-amber-400 uppercase tracking-[0.25em] ml-1">Keterangan Sakit / Izin</label>
+                  <input
+                    type="text"
+                    value={izinDialog.data.keterangan}
+                    onChange={(e) => setIzinDialog(prev => ({ ...prev, data: { ...prev.data, keterangan: e.target.value } }))}
+                    placeholder="Contoh: Sakit Demam / Izin Acara Keluarga"
+                    className="bg-white/10 border border-white/20 rounded-xl py-3 px-4 text-xs font-medium text-white outline-none focus:border-amber-500/50 transition-all"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[8px] font-medium text-amber-400 uppercase tracking-[0.25em] ml-1">Tanggal Izin / Sakit</label>
+                  <input
+                    type="date"
+                    value={izinDialog.data.tanggal}
+                    onChange={(e) => setIzinDialog(prev => ({ ...prev, data: { ...prev.data, tanggal: e.target.value } }))}
+                    className="bg-white/10 border border-white/20 rounded-xl py-3 px-4 text-xs font-medium text-white outline-none focus:border-amber-500/50 transition-all"
+                  />
+                </div>
+
+                <p className="text-[9px] text-white/40 italic leading-relaxed bg-white/[0.02] p-3 rounded-xl border border-white/5">
+                  * Hari yang tercatat Izin/Sakit dihitung memakai 1 poin libur reguler dan otomatis bebas dari potongan denda Hari Krusial.
+                </p>
+
+                <div className="flex flex-col gap-2 mt-1">
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setIzinDialog(prev => ({ ...prev, show: false }))}
+                      className="flex-1 py-3 text-[9px] font-medium uppercase tracking-widest text-white/40 hover:text-white transition-all bg-white/5 rounded-xl border border-white/10"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleIzinSubmit}
+                      disabled={isSubmittingIzin}
+                      className="flex-[2] py-3 text-[9px] font-bold uppercase tracking-widest text-zinc-950 bg-amber-400 hover:bg-amber-300 transition-all rounded-xl shadow-lg shadow-amber-500/20 disabled:opacity-50"
+                    >
+                      {isSubmittingIzin ? "Menyimpan..." : (izinDialog.isEdit ? "Update Izin" : "Simpan Izin")}
+                    </button>
+                  </div>
+
+                  {izinDialog.isEdit && (
+                    <button
+                      type="button"
+                      onClick={() => handleIzinDelete(izinDialog.data.nama, izinDialog.data.oldTanggal || izinDialog.data.tanggal)}
+                      disabled={isSubmittingIzin}
+                      className="w-full py-2.5 text-[8px] font-medium uppercase tracking-[0.2em] text-red-400 hover:text-red-300 transition-all border border-red-500/20 rounded-xl mt-1 bg-red-500/10"
+                    >
+                      Hapus Status Izin / Sakit Ini
+                    </button>
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* KOMISI TAMBAHAN MODAL */}
+      <AnimatePresence>
+        {komisiTambahanDialog.show && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[210] flex items-center justify-center bg-black/70 backdrop-blur-sm p-6"
+            onClick={() => setKomisiTambahanDialog(prev => ({ ...prev, show: false }))}
+          >
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0, y: 20 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.9, opacity: 0, y: 20 }}
+              className="w-full max-w-sm !bg-zinc-900/95 !backdrop-blur-3xl !rounded-[28px] p-6 shadow-2xl border border-emerald-500/20"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-5 opacity-50" />
+              <h3 className="text-emerald-400 font-medium uppercase text-[10px] mb-1 tracking-[0.25em] text-center italic">
+                {komisiTambahanDialog.isEdit ? "Edit Komisi Tambahan" : "Tambah Komisi Tambahan"}
+              </h3>
+              <p className="text-[11px] text-white/60 text-center mb-5 font-medium border-b border-white/10 pb-3">
+                {komisiTambahanDialog.data.nama}
+              </p>
+
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.25em] ml-1">Keterangan Komisi / Bonus</label>
+                  <input
+                    type="text"
+                    value={komisiTambahanDialog.data.item}
+                    onChange={(e) => setKomisiTambahanDialog(prev => ({ ...prev, data: { ...prev.data, item: e.target.value } }))}
+                    placeholder="Contoh: Lembur / Bonus Layanan / Insentif"
+                    className="bg-white/10 border border-white/20 rounded-xl py-3 px-4 text-xs font-medium text-white outline-none focus:border-emerald-500/50 transition-all"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.25em] ml-1">Nominal (Rp)</label>
+                  <input
+                    type="number"
+                    value={komisiTambahanDialog.data.nominal}
+                    onChange={(e) => setKomisiTambahanDialog(prev => ({ ...prev, data: { ...prev.data, nominal: e.target.value } }))}
+                    placeholder="Masukkan nominal (contoh: 50000)"
+                    className="bg-white/10 border border-white/20 rounded-xl py-3 px-4 text-sm font-mono text-white outline-none focus:border-emerald-500/50 transition-all"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.25em] ml-1">Tanggal</label>
+                  <input
+                    type="date"
+                    value={komisiTambahanDialog.data.tanggal}
+                    onChange={(e) => setKomisiTambahanDialog(prev => ({ ...prev, data: { ...prev.data, tanggal: e.target.value } }))}
+                    className="bg-white/10 border border-white/20 rounded-xl py-3 px-4 text-xs font-medium text-white outline-none focus:border-emerald-500/50 transition-all"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-2 mt-2">
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setKomisiTambahanDialog(prev => ({ ...prev, show: false }))}
+                      className="flex-1 py-3 text-[9px] font-medium uppercase tracking-widest text-white/40 hover:text-white transition-all bg-white/5 rounded-xl border border-white/10"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleKomisiTambahanSubmit}
+                      disabled={isSubmittingKomisiTambahan}
+                      className="flex-[2] py-3 text-[9px] font-bold uppercase tracking-widest text-zinc-950 bg-emerald-400 hover:bg-emerald-300 transition-all rounded-xl shadow-lg shadow-emerald-500/20 disabled:opacity-50"
+                    >
+                      {isSubmittingKomisiTambahan ? "Menyimpan..." : (komisiTambahanDialog.isEdit ? "Update" : "Simpan")}
+                    </button>
+                  </div>
+
+                  {komisiTambahanDialog.isEdit && komisiTambahanDialog.data.oldData && (
+                    <button
+                      type="button"
+                      onClick={() => handleKomisiTambahanDelete(komisiTambahanDialog.data.oldData)}
+                      disabled={isSubmittingKomisiTambahan}
+                      className="w-full py-2.5 text-[8px] font-medium uppercase tracking-[0.2em] text-red-400 hover:text-red-300 transition-all border border-red-500/20 rounded-xl mt-1 bg-red-500/10"
+                    >
+                      Hapus Komisi Tambahan Ini
+                    </button>
+                  )}
+                </div>
+              </div>
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>

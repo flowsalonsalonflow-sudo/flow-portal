@@ -739,6 +739,22 @@ export const api = {
     return await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ ...data, type: 'delete_transfer' }) });
   },
 
+  submitIzin: async (data: any) => {
+    return await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ ...data, type: 'submit_izin' }) });
+  },
+
+  deleteIzin: async (data: any) => {
+    return await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ ...data, type: 'delete_izin' }) });
+  },
+
+  submitKomisiTambahan: async (data: any) => {
+    return await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ ...data, type: 'submit_komisi_tambahan' }) });
+  },
+
+  deleteKomisiTambahan: async (data: any) => {
+    return await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ ...data, type: 'delete_komisi_tambahan' }) });
+  },
+
   kirimTugas: async (data: any) => {
     return await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ ...data, type: 'tugas' }) });
   },

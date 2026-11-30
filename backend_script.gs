@@ -95,6 +95,10 @@ function doPost(e){
       case "delete_kasbon": return deleteKasbon(p);
       case "submit_transfer": return submitTransfer(p);
       case "delete_transfer": return deleteTransfer(p);
+      case "submit_izin": return submitIzin(p);
+      case "delete_izin": return deleteIzin(p);
+      case "submit_komisi_tambahan": return submitKomisiTambahan(p);
+      case "delete_komisi_tambahan": return deleteKomisiTambahan(p);
       case "sync_pos_kluto": return syncPosKluto(p);
       case "deduplicate_pos_kluto": return deduplicatePosKluto(p);
       default: return response({ status:"error", message:"Post type invalid" });
@@ -1492,15 +1496,20 @@ function getAllHistory(){
     const d = parseDateBackend(row.waktu || row.Waktu || row.timestamp || row.Timestamp);
     if (d && d.getFullYear() < minYear) return false;
     return true;
-  }).map(row => ({
-    Nama: row.Nama || row.nama || "",
-    email: row.email || row.Email || "",
-    Waktu: row.Waktu || row.waktu || row.timestamp || "",
-    Jenis: row.Jenis || row.jenis || "",
-    Cabang: row.Cabang || row.cabang || "",
-    Shift: row.Shift || row.shift || "",
-    Status: row.Status || row.status || ""
-  }));
+  }).map(row => {
+    const stLok = String(row.status_lokasi || row.Status_Lokasi || row.Status || row.status || "");
+    const hasLupaTag = stLok.toLowerCase().includes("lupa absen");
+    return {
+      Nama: row.Nama || row.nama || "",
+      email: row.email || row.Email || "",
+      Waktu: row.Waktu || row.waktu || row.timestamp || "",
+      Jenis: row.Jenis || row.jenis || "",
+      Cabang: row.Cabang || row.cabang || "",
+      Shift: row.Shift || row.shift || "",
+      Status: row.Status || row.status || "",
+      ...(hasLupaTag ? { status_lokasi: stLok } : {})
+    };
+  });
 
   history.sort((a, b) => parseDateSafe(b.Waktu) - parseDateSafe(a.Waktu));
 
@@ -1584,6 +1593,10 @@ function updateAbsen(p) {
       newDateTime.setHours(parseInt(h), parseInt(m), 0);
       
       activeCell.setValue(newDateTime);
+      const locStatusIdx = headers.indexOf("status_lokasi");
+      if (p.statusLokasi && locStatusIdx !== -1) {
+        sh.getRange(i + 1, locStatusIdx + 1).setValue(p.statusLokasi);
+      }
       found = true;
       break;
     }
@@ -1668,6 +1681,31 @@ function submitAbsen(p){
   }
 
   let photoUrl = p.foto && p.foto.startsWith("data:image") ? saveFile(p.foto, FOLDER_ID_ABSEN, "Absen_" + p.nama + "_" + rowDate.getTime()) : p.foto || "";
+
+  // Jika karyawan klik tombol "Lupa Absen Masuk", otomatis tambahkan baris Masuk (Default +3j 1m = 1/2 Hari dengan status Pending Lupa Absen Masuk sampai di-ACC HR menjadi +15m Telat)
+  if (p.lupaAbsenMasuk && p.autoMasukTimestamp && String(p.jenis || "").toLowerCase() === "pulang") {
+    try {
+      const autoMasukDate = new Date(p.autoMasukTimestamp);
+      if (!isNaN(autoMasukDate.getTime())) {
+        const autoStatusLok = p.autoMasukStatusLokasi || `${p.statusLokasi || "0 Meter"} (Pending Lupa Absen Masuk | ACC=${p.approvedLateTime || "09:15"})`;
+        sheet.appendRow([
+          autoMasukDate,
+          p.nama,
+          p.email,
+          "Masuk",
+          p.shift,
+          p.cabang,
+          `${p.lat},${p.lng}`,
+          autoStatusLok,
+          photoUrl,
+          p.materi || "-"
+        ]);
+      }
+    } catch (autoErr) {
+      console.warn("Gagal simpan auto-masuk lupa absen: " + autoErr.toString());
+    }
+  }
+
   sheet.appendRow([rowDate, p.nama, p.email, p.jenis, p.shift, p.cabang, `${p.lat},${p.lng}`, p.statusLokasi, photoUrl, p.materi || "-"]);
   return response({status:"sukses"});
 }
@@ -1950,6 +1988,207 @@ function deleteTransfer(p) {
      }
   }
   return response({status:"error", message:"Transfer tidak ditemukan"});
+}
+
+function submitIzin(p) {
+  const ss = getSS();
+  if (!ss) return response({ status: "error", message: "Sheet not accessible" });
+
+  let sh = ss.getSheetByName("Izin");
+  if (!sh) sh = ss.getSheets().find(function(s) { return s.getName().toLowerCase().trim() === "izin"; });
+  if (!sh) {
+    sh = ss.insertSheet("Izin");
+    sh.appendRow(["Tanggal", "Nama", "Keterangan", "Email"]);
+    sh.getRange(1, 1, 1, 4).setFontWeight("bold");
+  }
+
+  const rows = sh.getDataRange().getValues();
+  if (rows.length === 0) {
+    sh.appendRow(["Tanggal", "Nama", "Keterangan", "Email"]);
+  }
+  const updatedRows = sh.getDataRange().getValues();
+  const headers = updatedRows[0].map(function(h) { return h.toString().toLowerCase().trim().replace(/\s+/g, '_'); });
+
+  const idxWaktu = headers.findIndex(function(h) { return h.indexOf("tanggal") !== -1 || h.indexOf("waktu") !== -1 || h.indexOf("date") !== -1 || h.indexOf("tgl") !== -1; });
+  const idxNama = headers.findIndex(function(h) { return h.indexOf("nama") !== -1 || h.indexOf("karyawan") !== -1 || h.indexOf("pegawai") !== -1; });
+  const idxKet = headers.findIndex(function(h) { return h.indexOf("keterangan") !== -1 || h.indexOf("alasan") !== -1 || h.indexOf("item") !== -1 || h.indexOf("status") !== -1 || h.indexOf("jenis") !== -1; });
+  const idxEmail = headers.findIndex(function(h) { return h.indexOf("email") !== -1; });
+
+  const pDateStr = toKlutoDateKeyBackend(p.tanggal || new Date());
+  const pWaktu = new Date(p.tanggal || new Date());
+  const pNama = (p.nama || "").toString().trim();
+  const pNamaLow = pNama.toLowerCase();
+  const pKet = (p.keterangan || p.item || "Sakit / Izin").toString().trim();
+  const pEmail = (p.email || "").toString().toLowerCase().trim();
+
+  const oldDateStr = p.oldTanggal ? toKlutoDateKeyBackend(p.oldTanggal) : pDateStr;
+
+  // Cek apakah sudah ada baris izin untuk karyawan & tanggal tersebut (update jika ada)
+  for (let i = 1; i < updatedRows.length; i++) {
+    const row = updatedRows[i];
+    const rDateVal = idxWaktu !== -1 ? row[idxWaktu] : row[0];
+    const rDateStr = toKlutoDateKeyBackend(rDateVal);
+    const rNama = (idxNama !== -1 ? row[idxNama] : row[1] || "").toString().toLowerCase().trim();
+
+    if (rNama === pNamaLow && (rDateStr === pDateStr || rDateStr === oldDateStr)) {
+      sh.getRange(i + 1, (idxWaktu !== -1 ? idxWaktu : 0) + 1).setValue(pWaktu);
+      sh.getRange(i + 1, (idxNama !== -1 ? idxNama : 1) + 1).setValue(pNama);
+      if (idxKet !== -1) sh.getRange(i + 1, idxKet + 1).setValue(pKet);
+      else if (headers.length >= 3) sh.getRange(i + 1, 3).setValue(pKet);
+      if (idxEmail !== -1 && pEmail) sh.getRange(i + 1, idxEmail + 1).setValue(pEmail);
+      return response({ status: "sukses", message: "Data Izin/Sakit berhasil diperbarui" });
+    }
+  }
+
+  const numCols = Math.max(headers.length, 3);
+  const newRow = new Array(numCols).fill("");
+  newRow[idxWaktu !== -1 ? idxWaktu : 0] = pWaktu;
+  newRow[idxNama !== -1 ? idxNama : 1] = pNama;
+  newRow[idxKet !== -1 ? idxKet : 2] = pKet;
+  if (idxEmail !== -1 && pEmail) newRow[idxEmail] = pEmail;
+
+  sh.appendRow(newRow);
+  return response({ status: "sukses", message: "Data Izin/Sakit berhasil disimpan" });
+}
+
+function deleteIzin(p) {
+  const ss = getSS();
+  if (!ss) return response({ status: "error", message: "Sheet not accessible" });
+  let sh = ss.getSheetByName("Izin");
+  if (!sh) sh = ss.getSheets().find(function(s) { return s.getName().toLowerCase().trim() === "izin"; });
+  if (!sh) return response({ status: "error", message: "Sheet Izin tidak ditemukan" });
+
+  const rows = sh.getDataRange().getValues();
+  if (rows.length <= 1) return response({ status: "error", message: "Data Izin kosong" });
+  const headers = rows[0].map(function(h) { return h.toString().toLowerCase().trim().replace(/\s+/g, '_'); });
+  const idxWaktu = headers.findIndex(function(h) { return h.indexOf("tanggal") !== -1 || h.indexOf("waktu") !== -1 || h.indexOf("date") !== -1 || h.indexOf("tgl") !== -1; });
+  const idxNama = headers.findIndex(function(h) { return h.indexOf("nama") !== -1 || h.indexOf("karyawan") !== -1 || h.indexOf("pegawai") !== -1; });
+
+  const pDateStr = toKlutoDateKeyBackend(p.tanggal);
+  const pNamaLow = (p.nama || "").toString().toLowerCase().trim();
+
+  for (let i = rows.length - 1; i >= 1; i--) {
+    const row = rows[i];
+    const rDateVal = idxWaktu !== -1 ? row[idxWaktu] : row[0];
+    const rDateStr = toKlutoDateKeyBackend(rDateVal);
+    const rNama = (idxNama !== -1 ? row[idxNama] : row[1] || "").toString().toLowerCase().trim();
+    if (rNama === pNamaLow && rDateStr === pDateStr) {
+      sh.deleteRow(i + 1);
+      return response({ status: "sukses", message: "Data Izin/Sakit berhasil dihapus" });
+    }
+  }
+  return response({ status: "error", message: "Data Izin/Sakit tidak ditemukan" });
+}
+
+function submitKomisiTambahan(p) {
+  const ss = getSS();
+  if (!ss) return response({ status: "error", message: "Sheet not accessible" });
+
+  let sh = ss.getSheetByName("Komisi Tambahan") || ss.getSheetByName("Komisi_Tambahan");
+  if (!sh) {
+    sh = ss.getSheets().find(function(s) { return s.getName().toLowerCase().replace(/_/g, ' ').trim() === "komisi tambahan"; });
+  }
+  if (!sh) {
+    sh = ss.insertSheet("Komisi Tambahan");
+    sh.appendRow(["Tanggal", "Email", "Nama", "Keterangan", "Nominal"]);
+    sh.getRange(1, 1, 1, 5).setFontWeight("bold");
+  }
+
+  const rows = sh.getDataRange().getValues();
+  const headers = rows[0].map(function(h) { return h.toString().toLowerCase().trim().replace(/\s+/g, '_'); });
+
+  const idxWaktu = headers.findIndex(function(h) { return h.indexOf("tanggal") !== -1 || h.indexOf("waktu") !== -1 || h.indexOf("date") !== -1 || h.indexOf("periode") !== -1; });
+  const idxEmail = headers.findIndex(function(h) { return h.indexOf("email") !== -1 || h.indexOf("user") !== -1; });
+  const idxNama = headers.findIndex(function(h) { return h.indexOf("nama") !== -1 || h.indexOf("karyawan") !== -1 || h.indexOf("pegawai") !== -1; });
+  const idxItem = headers.findIndex(function(h) { return h.indexOf("item") !== -1 || h.indexOf("keterangan") !== -1 || h.indexOf("uraian") !== -1 || h.indexOf("deskripsi") !== -1; });
+  const idxNominal = headers.findIndex(function(h) { return h.indexOf("nominal") !== -1 || h.indexOf("jumlah") !== -1 || h.indexOf("komisi") !== -1 || h.indexOf("total") !== -1; });
+
+  if (idxWaktu === -1 || idxNominal === -1) {
+    return response({ status: "error", message: "Header sheet Komisi Tambahan tidak lengkap (Perlu: Tanggal, Nominal)" });
+  }
+
+  const pWaktu = new Date(p.tanggal || p.waktu || new Date());
+  const pEmail = (p.email || "").toString().toLowerCase().trim();
+  const pNama = (p.nama || "").toString().trim();
+  const pNamaLow = pNama.toLowerCase();
+  const pItem = (p.item || p.keterangan || "Komisi Tambahan").toString().trim();
+  const pNominal = cleanNumBackend(p.nominal);
+
+  if (p.isEdit && p.oldData) {
+    const old = p.oldData;
+    const oldDateStr = toKlutoDateKeyBackend(old.tanggal);
+    const oldNominal = cleanNumBackend(old.nominal);
+    const oldItem = (old.item || old.keterangan || "").toString().toLowerCase().trim();
+
+    for (let i = 1; i < rows.length; i++) {
+      const row = rows[i];
+      const rowDateStr = toKlutoDateKeyBackend(row[idxWaktu]);
+      const rowEmail = idxEmail !== -1 ? (row[idxEmail] || "").toString().toLowerCase().trim() : "";
+      const rowNama = idxNama !== -1 ? (row[idxNama] || "").toString().toLowerCase().trim() : "";
+      const rowItem = (idxItem !== -1 ? row[idxItem] : "").toString().toLowerCase().trim();
+      const rowNominal = cleanNumBackend(row[idxNominal]);
+
+      const matchUser = (pEmail && rowEmail === pEmail) || (pNamaLow && rowNama === pNamaLow);
+      if (matchUser && (!oldDateStr || rowDateStr === oldDateStr) && Math.abs(rowNominal - oldNominal) < 1 && (!oldItem || rowItem === oldItem)) {
+        sh.getRange(i + 1, idxWaktu + 1).setValue(pWaktu);
+        if (idxItem !== -1) sh.getRange(i + 1, idxItem + 1).setValue(pItem);
+        sh.getRange(i + 1, idxNominal + 1).setValue(pNominal);
+        if (idxNama !== -1 && pNama) sh.getRange(i + 1, idxNama + 1).setValue(pNama);
+        if (idxEmail !== -1 && pEmail) sh.getRange(i + 1, idxEmail + 1).setValue(pEmail);
+        return response({ status: "sukses", message: "Komisi Tambahan berhasil diperbarui" });
+      }
+    }
+  }
+
+  const newRowData = new Array(headers.length).fill("");
+  newRowData[idxWaktu] = pWaktu;
+  if (idxEmail !== -1) newRowData[idxEmail] = pEmail;
+  if (idxNama !== -1) newRowData[idxNama] = pNama;
+  if (idxItem !== -1) newRowData[idxItem] = pItem;
+  newRowData[idxNominal] = pNominal;
+
+  sh.appendRow(newRowData);
+  return response({ status: "sukses", message: "Komisi Tambahan berhasil ditambahkan" });
+}
+
+function deleteKomisiTambahan(p) {
+  const ss = getSS();
+  if (!ss) return response({ status: "error", message: "Sheet not accessible" });
+  let sh = ss.getSheetByName("Komisi Tambahan") || ss.getSheetByName("Komisi_Tambahan");
+  if (!sh) {
+    sh = ss.getSheets().find(function(s) { return s.getName().toLowerCase().replace(/_/g, ' ').trim() === "komisi tambahan"; });
+  }
+  if (!sh) return response({ status: "error", message: "Sheet Komisi Tambahan tidak ditemukan" });
+
+  const rows = sh.getDataRange().getValues();
+  const headers = rows[0].map(function(h) { return h.toString().toLowerCase().trim().replace(/\s+/g, '_'); });
+  const idxWaktu = headers.findIndex(function(h) { return h.indexOf("tanggal") !== -1 || h.indexOf("waktu") !== -1 || h.indexOf("date") !== -1 || h.indexOf("periode") !== -1; });
+  const idxEmail = headers.findIndex(function(h) { return h.indexOf("email") !== -1 || h.indexOf("user") !== -1; });
+  const idxNama = headers.findIndex(function(h) { return h.indexOf("nama") !== -1 || h.indexOf("karyawan") !== -1 || h.indexOf("pegawai") !== -1; });
+  const idxItem = headers.findIndex(function(h) { return h.indexOf("item") !== -1 || h.indexOf("keterangan") !== -1 || h.indexOf("uraian") !== -1 || h.indexOf("deskripsi") !== -1; });
+  const idxNominal = headers.findIndex(function(h) { return h.indexOf("nominal") !== -1 || h.indexOf("jumlah") !== -1 || h.indexOf("komisi") !== -1 || h.indexOf("total") !== -1; });
+
+  const pEmail = (p.email || "").toString().toLowerCase().trim();
+  const pNamaLow = (p.nama || "").toString().toLowerCase().trim();
+  const pDateStr = toKlutoDateKeyBackend(p.tanggal);
+  const pNominal = cleanNumBackend(p.nominal);
+  const pItem = (p.item || p.keterangan || "").toString().toLowerCase().trim();
+
+  for (let i = rows.length - 1; i >= 1; i--) {
+    const row = rows[i];
+    const rowDateStr = idxWaktu !== -1 ? toKlutoDateKeyBackend(row[idxWaktu]) : "";
+    const rowEmail = idxEmail !== -1 ? (row[idxEmail] || "").toString().toLowerCase().trim() : "";
+    const rowNama = idxNama !== -1 ? (row[idxNama] || "").toString().toLowerCase().trim() : "";
+    const rowItem = (idxItem !== -1 ? row[idxItem] : "").toString().toLowerCase().trim();
+    const rowNominal = idxNominal !== -1 ? cleanNumBackend(row[idxNominal]) : 0;
+
+    const matchUser = (pEmail && rowEmail === pEmail) || (pNamaLow && rowNama === pNamaLow);
+    if (matchUser && (!pDateStr || rowDateStr === pDateStr) && Math.abs(rowNominal - pNominal) < 1 && (!pItem || rowItem === pItem)) {
+      sh.deleteRow(i + 1);
+      return response({ status: "sukses", message: "Komisi Tambahan berhasil dihapus" });
+    }
+  }
+  return response({ status: "error", message: "Komisi Tambahan tidak ditemukan" });
 }
 
 

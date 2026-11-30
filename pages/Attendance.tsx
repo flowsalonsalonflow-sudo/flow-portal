@@ -527,16 +527,86 @@ export const Attendance: React.FC<AttendanceProps> = ({
 
   const isCurrentlyCheckedIn = lastTodayRecord?.jenis === 'Masuk';
 
+  const [lupaAbsenMasuk, setLupaAbsenMasuk] = useState(false);
+
+  const getAutoLateMasukInfo = (selectedShift: string, jamKhususStr?: string, refDate = new Date()) => {
+    let t_m_p = 9 * 60;
+    let t_m_s = 13 * 60;
+    let t_m_f = 9 * 60;
+
+    if (jamKhususStr) {
+      jamKhususStr.split(',').forEach(rule => {
+        const ruleTrim = rule.trim();
+        if (!ruleTrim) return;
+        const parts = ruleTrim.split(':').map(s => s.trim());
+        const isShiftRule = parts.length >= 2 && isNaN(Number(parts[0]));
+        if (isShiftRule) {
+          const sName = parts[0].toLowerCase();
+          const timeRangeStr = parts.slice(1).join(':');
+          const rangeParts = timeRangeStr.split('-').map(s => s.trim());
+          if (rangeParts.length >= 1) {
+            const b = rangeParts[0].split(/[:.]/).map(v => parseInt(v, 10));
+            const mM = b.length >= 2 && !isNaN(b[0]) && !isNaN(b[1]) ? b[0] * 60 + b[1] : -1;
+            if (mM !== -1) {
+              if (sName === 'pagi') t_m_p = mM;
+              else if (sName === 'siang') t_m_s = mM;
+              else if (sName.includes('full')) t_m_f = mM;
+            }
+          }
+        } else {
+          const matchRange = ruleTrim.match(/^(\d{1,2})[:.](\d{2})/);
+          if (matchRange) {
+            const m = parseInt(matchRange[1], 10) * 60 + parseInt(matchRange[2], 10);
+            t_m_p = m;
+            t_m_s = m;
+            t_m_f = m;
+          }
+        }
+      });
+    }
+
+    const sL = (selectedShift || '').toLowerCase().trim();
+    let startMins = t_m_p;
+    if (sL === 'siang') startMins = t_m_s;
+    else if (sL.includes('full')) startMins = t_m_f;
+
+    // Default sementara: +181 menit (+3 jam 1 menit) agar otomatis terhitung 1/2 Hari sampai di-ACC HR
+    const halfDayMins = startMins + 181;
+    const hhHalf = Math.floor(halfDayMins / 60);
+    const mmHalf = halfDayMins % 60;
+    const halfDayDate = new Date(refDate);
+    halfDayDate.setHours(hhHalf, mmHalf, 0, 0);
+    const halfDayTimeLabel = `${String(hhHalf).padStart(2, '0')}:${String(mmHalf).padStart(2, '0')}`;
+
+    // Jika di-ACC HR: +15 menit dari jadwal masuk agar terhitung Terlambat (Telat)
+    const lateMins = startMins + 15;
+    const hh = Math.floor(lateMins / 60);
+    const mm = lateMins % 60;
+    const autoDate = new Date(refDate);
+    autoDate.setHours(hh, mm, 0, 0);
+    const timeLabel = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+
+    return {
+      iso: halfDayDate.toISOString(),
+      halfDayIso: halfDayDate.toISOString(),
+      halfDayTimeLabel,
+      accIso: autoDate.toISOString(),
+      accTimeLabel: timeLabel,
+      timeLabel
+    };
+  };
+
   useEffect(() => {
     if (isCurrentlyCheckedIn) {
+      setLupaAbsenMasuk(false);
       setJenis('Pulang');
       setShift(lastTodayRecord?.shift || '');
       if (!cabang) setCabang(lastTodayRecord?.cabang || '');
-    } else {
+    } else if (!lupaAbsenMasuk) {
       setJenis('Masuk');
       setShift('');
     }
-  }, [isCurrentlyCheckedIn, lastTodayRecord]);
+  }, [isCurrentlyCheckedIn, lastTodayRecord, lupaAbsenMasuk]);
 
   const handleAbsen = async () => {
     if (!photo || !shift || !cabang) return alert("Lengkapi data (Foto, Shift, dan Cabang).");
@@ -559,12 +629,16 @@ export const Attendance: React.FC<AttendanceProps> = ({
     }
 
     setLoading(true);
-    const clickTimestamp = new Date().toISOString();
+    const nowDate = new Date();
+    const clickTimestamp = nowDate.toISOString();
     const materiToSend = currentMateri?.bab || currentMateri?.judul || "Materi Umum";
     const distVal = Math.round(distance || 0);
     const statusLokasiFix = `${distVal} Meter`;
 
-    const absenPayload = {
+    const isForgotIn = !isCurrentlyCheckedIn && lupaAbsenMasuk && jenis === 'Pulang';
+    const autoLateInfo = isForgotIn ? getAutoLateMasukInfo(shift, user.jamKhusus, nowDate) : null;
+
+    const absenPayload: any = {
       nama: user.nama,
       email: user.email,
       jenis,
@@ -577,7 +651,15 @@ export const Attendance: React.FC<AttendanceProps> = ({
       foto: photo,
       statusLokasi: statusLokasiFix,
       materi: materiToSend,
-      timestamp: clickTimestamp
+      timestamp: clickTimestamp,
+      ...(isForgotIn && autoLateInfo
+        ? {
+            lupaAbsenMasuk: true,
+            autoMasukTimestamp: autoLateInfo.halfDayIso,
+            approvedLateTime: autoLateInfo.accTimeLabel,
+            autoMasukStatusLokasi: `${statusLokasiFix} (Pending Lupa Absen Masuk | ACC=${autoLateInfo.accTimeLabel})`
+          }
+        : {})
     };
 
     const saveToOfflineQueue = async () => {
@@ -1303,9 +1385,74 @@ export const Attendance: React.FC<AttendanceProps> = ({
           </header>
 
           <div className="glass-card p-8 !rounded-[2.5rem] space-y-6 bg-black/20 w-full text-left">
-            <div className="flex gap-2">
-              <button disabled={isCurrentlyCheckedIn || loading} onClick={() => setJenis('Masuk')} className={`flex-1 py-4 rounded-xl text-xs font-medium ${jenis === 'Masuk' ? 'active-emerald-tab' : 'bg-white/5 opacity-60'}`}>Masuk {isCurrentlyCheckedIn && "✓"}</button>
-              <button disabled={!isCurrentlyCheckedIn || loading} onClick={() => setJenis('Pulang')} className={`flex-1 py-4 rounded-xl text-xs font-medium ${jenis === 'Pulang' ? 'active-emerald-tab' : 'bg-white/5 opacity-60'}`}>Pulang</button>
+            <div className="space-y-3">
+              <div className="flex gap-2">
+                <button
+                  disabled={isCurrentlyCheckedIn || loading}
+                  onClick={() => {
+                    setLupaAbsenMasuk(false);
+                    setJenis('Masuk');
+                  }}
+                  className={`flex-1 py-4 rounded-xl text-xs font-medium transition-all ${
+                    jenis === 'Masuk' ? 'active-emerald-tab' : 'bg-white/5 opacity-60'
+                  }`}
+                >
+                  Masuk {isCurrentlyCheckedIn && "✓"}
+                </button>
+                <button
+                  disabled={loading}
+                  onClick={() => {
+                    if (!isCurrentlyCheckedIn) {
+                      setLupaAbsenMasuk(true);
+                    }
+                    setJenis('Pulang');
+                  }}
+                  className={`flex-1 py-4 rounded-xl text-xs font-medium transition-all ${
+                    jenis === 'Pulang' ? 'active-emerald-tab' : 'bg-white/5 opacity-60'
+                  }`}
+                >
+                  Pulang
+                </button>
+              </div>
+
+              {!isCurrentlyCheckedIn && !lupaAbsenMasuk && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLupaAbsenMasuk(true);
+                    setJenis('Pulang');
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 text-amber-300 text-[11px] font-semibold flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                >
+                  <AlertTriangle size={13} className="text-amber-400 shrink-0" />
+                  <span>Lupa Absen Masuk? Klik untuk Beralih ke Absen Pulang</span>
+                </button>
+              )}
+
+              {!isCurrentlyCheckedIn && lupaAbsenMasuk && (
+                <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/30 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-amber-300 text-[11px] font-bold">
+                      <AlertTriangle size={13} className="text-amber-400 shrink-0" />
+                      <span>Mode Lupa Absen Masuk (Menunggu ACC HR)</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLupaAbsenMasuk(false);
+                        setJenis('Masuk');
+                      }}
+                      className="text-[10px] text-white/60 hover:text-white underline"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-amber-100/80 leading-relaxed">
+                    Absen Masuk hari ini sementara tercatat <b>1/2 Hari</b>
+                    {shift ? ` (${getAutoLateMasukInfo(shift, user.jamKhusus).halfDayTimeLabel})` : ''}. Silakan lapor ke HR untuk diverifikasi & di-ACC menjadi <b>Terlambat (+15 menit{shift ? ` / ${getAutoLateMasukInfo(shift, user.jamKhusus).accTimeLabel}` : ''})</b>.
+                  </p>
+                </div>
+              )}
             </div>
             
             <div className="space-y-5">

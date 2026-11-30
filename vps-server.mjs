@@ -305,13 +305,16 @@ function slimAllHistoryPayload(raw) {
     const w = String(h.waktu || h.Waktu || h.timestamp || h._colA || '');
     // Simpan riwayat 2025 & 2026+ agar kalkulasi HR Hub tetap 100% akurat tanpa membawa puluhan ribu baris 2022-2024
     if (w && (w.includes('2022') || w.includes('2023') || w.includes('2024'))) continue;
+    const stLok = String(h.status_lokasi || h.Status_Lokasi || h.Status || h.status || '');
+    const hasLupaTag = stLok.toLowerCase().includes('lupa absen');
     slimHistory.push({
       waktu: w,
       nama: h.nama || h.Nama || '',
       email: h.email || h.Email || '',
       jenis: h.jenis || h.Jenis || '',
       shift: h.shift || h.Shift || '',
-      cabang: h.cabang || h.Cabang || ''
+      cabang: h.cabang || h.Cabang || '',
+      ...(hasLupaTag ? { status_lokasi: stLok } : {})
     });
   }
 
@@ -779,6 +782,27 @@ const server = http.createServer(async (req, res) => {
           if (!Array.isArray(dbCache.historyByEmail[emailKey])) {
             dbCache.historyByEmail[emailKey] = [];
           }
+
+          // Jika menggunakan tombol Lupa Absen Masuk, catat juga auto-Masuk (Default +3j 1m = 1/2 Hari dengan status Pending Lupa Absen Masuk) di cache VPS
+          const autoStatusLok =
+            payload.autoMasukStatusLokasi ||
+            `${payload.statusLokasi || '0 Meter'} (Pending Lupa Absen Masuk | ACC=${payload.approvedLateTime || '09:15'})`;
+
+          if (payload.lupaAbsenMasuk && payload.autoMasukTimestamp && String(payload.jenis || '').toLowerCase() === 'pulang') {
+            dbCache.historyByEmail[emailKey].unshift({
+              waktu: payload.autoMasukTimestamp,
+              timestamp: payload.autoMasukTimestamp,
+              nama: payload.nama,
+              email: payload.email,
+              jenis: 'Masuk',
+              shift: payload.shift,
+              cabang: payload.cabang,
+              status_lokasi: autoStatusLok,
+              link_foto_drive: vpsPhotoUrl,
+              progress_materi: payload.materi || '-'
+            });
+          }
+
           dbCache.historyByEmail[emailKey].unshift({
             waktu: isoTime,
             timestamp: isoTime,
@@ -791,6 +815,30 @@ const server = http.createServer(async (req, res) => {
             link_foto_drive: vpsPhotoUrl,
             progress_materi: payload.materi || '-'
           });
+
+          // Juga tambahkan ke cache get_all_history di VPS agar HR Hub langsung melihat absen baru detik itu juga
+          const allHistKey = 'get_all_history__action=get_all_history';
+          if (dbCache.salaryCache[allHistKey] && Array.isArray(dbCache.salaryCache[allHistKey].history)) {
+            if (payload.lupaAbsenMasuk && payload.autoMasukTimestamp && String(payload.jenis || '').toLowerCase() === 'pulang') {
+              dbCache.salaryCache[allHistKey].history.unshift({
+                waktu: payload.autoMasukTimestamp,
+                nama: payload.nama,
+                email: payload.email,
+                jenis: 'Masuk',
+                shift: payload.shift,
+                cabang: payload.cabang,
+                status_lokasi: autoStatusLok
+              });
+            }
+            dbCache.salaryCache[allHistKey].history.unshift({
+              waktu: isoTime,
+              nama: payload.nama,
+              email: payload.email,
+              jenis: payload.jenis,
+              shift: payload.shift,
+              cabang: payload.cabang
+            });
+          }
 
           // Antrekan ke Google Sheets di latar belakang
           dbCache.localAbsensiQueue.push({
@@ -806,7 +854,7 @@ const server = http.createServer(async (req, res) => {
             status: 'sukses',
             savedOnVps: true,
             photoUrl: vpsPhotoUrl
-          });
+          }, req);
         }
 
         // Trigger Robot Kluto Rentang Tanggal dari HR Hub via /api/backend
@@ -818,7 +866,7 @@ const server = http.createServer(async (req, res) => {
               status: 'running',
               message: 'Robot Kluto sedang berjalan menarik data. Mohon tunggu hingga selesai.',
               ...klutoSyncStatus
-            });
+            }, req);
           }
           executeKlutoSyncJob({ startDate, endDate }).catch((e) =>
             console.error('Kluto sync trigger from HR Hub error:', e)
@@ -827,11 +875,27 @@ const server = http.createServer(async (req, res) => {
             status: 'sukses',
             message: `Robot POS Kluto mulai menarik data ${startDate}${endDate && endDate !== startDate ? ' s/d ' + endDate : ''}.`,
             ...klutoSyncStatus
-          });
+          }, req);
         }
 
-        // Bersihkan cache gaji di VPS jika deduplicate_pos_kluto dipanggil
-        if (postType === 'deduplicate_pos_kluto') {
+        // Bersihkan cache gaji di VPS jika ada perubahan data dari HR Hub
+        if (
+          [
+            'deduplicate_pos_kluto',
+            'submit_kasbon',
+            'delete_kasbon',
+            'submit_transfer',
+            'delete_transfer',
+            'submit_izin',
+            'delete_izin',
+            'submit_komisi_tambahan',
+            'delete_komisi_tambahan',
+            'update_absen'
+          ].includes(postType)
+        ) {
+          if (postType === 'update_absen') {
+            dbCache.historyByEmail = {};
+          }
           dbCache.salaryCache = {};
           saveDb();
         }
@@ -843,7 +907,7 @@ const server = http.createServer(async (req, res) => {
           body: JSON.stringify(payload)
         });
         const data = await upstream.json();
-        return sendJson(res, 200, data);
+        return sendJson(res, 200, data, req);
       }
     } catch (err) {
       return sendJson(res, 500, { status: 'error', message: err.message || 'Kesalahan server VPS' });

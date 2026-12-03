@@ -30,6 +30,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   isOfflineFallback = false
 }) => {
   const [isDownloading, setIsDownloading] = useState(false);
+  const [previewQuoteUrl, setPreviewQuoteUrl] = useState<string | null>(null);
+  const [previewQuoteBlob, setPreviewQuoteBlob] = useState<Blob | null>(null);
 
   const quoteRef = useRef<HTMLDivElement>(null);
 
@@ -37,51 +39,75 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [bgBlurredBase64, setBgBlurredBase64] = useState<string | null>(null);
   const [logoBase64, setLogoBase64] = useState<string | null>(null);
 
-  const isAssetsReady =
-    !!(bgBase64 && bgBlurredBase64 && logoBase64);
-
   /* ==========================
-     LOAD ASSETS
+     LOAD ASSETS (Same-Origin Local + Proxy Fallback)
   ========================== */
+  const fetchCandidatesAsDataUrl = async (candidates: string[]): Promise<string | null> => {
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      if (candidate.startsWith('data:image')) return candidate;
+      try {
+        const res = await fetch(candidate, candidate.startsWith('http') ? { mode: 'cors' } : undefined);
+        if (!res.ok) continue;
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('text/html') || contentType.includes('application/json')) continue;
+        const blob = await res.blob();
+        if (!blob || blob.size < 200) continue;
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(reader.result as string);
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        if (dataUrl && dataUrl.startsWith('data:image')) return dataUrl;
+      } catch (_) {}
+    }
+    return null;
+  };
+
+  const getBgCandidates = (customBg?: string) => {
+    const isDefaultBoat = !customBg || customBg.includes('boat-1.jpg');
+    const remoteBg = customBg || 'https://flowsalon.id/background/boat-1.jpg';
+    const localPaths = ['./quote-bg.jpg', '/absen/quote-bg.jpg', '/quote-bg.jpg'];
+    const proxyPaths = [
+      `./api/proxy-image?url=${encodeURIComponent(remoteBg)}`,
+      `/absen/api/proxy-image?url=${encodeURIComponent(remoteBg)}`,
+      `/api/proxy-image?url=${encodeURIComponent(remoteBg)}`
+    ];
+    return isDefaultBoat ? [...localPaths, ...proxyPaths] : [...proxyPaths, ...localPaths];
+  };
+
+  const getLogoCandidates = () => {
+    const remoteLogo = 'https://flowsalon.id/absenku/logo.png';
+    return [
+      './quote-logo.png',
+      '/absen/quote-logo.png',
+      '/quote-logo.png',
+      `./api/proxy-image?url=${encodeURIComponent(remoteLogo)}`,
+      `/absen/api/proxy-image?url=${encodeURIComponent(remoteLogo)}`,
+      `/api/proxy-image?url=${encodeURIComponent(remoteLogo)}`
+    ];
+  };
+
   useEffect(() => {
+    let isMounted = true;
     const loadAssets = async () => {
-      const targetBg = bgUrl || 'https://flowsalon.id/background/boat-1.jpg';
-
-      const fetchImageAsDataUrl = async (rawUrl: string, outputType = 'jpg'): Promise<string | null> => {
-        const candidates = [
-          `https://wsrv.nl/?url=${encodeURIComponent(rawUrl)}&output=${outputType}&w=1080&q=85`,
-          rawUrl
-        ];
-        for (const candidate of candidates) {
-          try {
-            const res = await fetch(candidate, { mode: 'cors' });
-            if (!res.ok) continue;
-            const blob = await res.blob();
-            const dataUrl = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onloadend = () => resolve(reader.result as string);
-              reader.onerror = reject;
-              reader.readAsDataURL(blob);
-            });
-            if (dataUrl) return dataUrl;
-          } catch (_) {}
-        }
-        return null;
-      };
-
-      const bgData = await fetchImageAsDataUrl(targetBg, 'jpg');
-      if (bgData) {
+      const bgData = await fetchCandidatesAsDataUrl(getBgCandidates(bgUrl));
+      if (isMounted && bgData) {
         setBgBase64(bgData);
         setBgBlurredBase64(bgData);
       }
 
-      const logoData = await fetchImageAsDataUrl('https://flowsalon.id/absenku/logo.png', 'png');
-      if (logoData) {
+      const logoData = await fetchCandidatesAsDataUrl(getLogoCandidates());
+      if (isMounted && logoData) {
         setLogoBase64(logoData);
       }
     };
 
     loadAssets();
+    return () => {
+      isMounted = false;
+    };
   }, [bgUrl]);
 
   /* ==========================
@@ -130,61 +156,125 @@ export const Dashboard: React.FC<DashboardProps> = ({
   /* ==========================
      DOWNLOAD (Direct Canvas Story Generator 1080x1920)
   ========================== */
-  const renderQuoteToCanvasDataUrl = async (): Promise<string> => {
+  const drawQuoteIconOnCanvas = (
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    size: number,
+    color: string,
+    alpha = 1
+  ) => {
+    ctx.save();
+    ctx.translate(x, y);
+    const scale = size / 24;
+    ctx.scale(scale, scale);
+    ctx.fillStyle = color;
+    ctx.globalAlpha = alpha;
+    const p = new Path2D(
+      'M14.017 21L14.017 18C14.017 16.8954 14.9124 16 16.017 16H19.017C19.5693 16 20.017 15.5523 20.017 15V9C20.017 8.44772 19.5693 8 19.017 8H15.017C14.4647 8 14.017 8.44772 14.017 9V11C14.017 11.5523 13.5693 12 13.017 12H12.017V5H22.017V15C22.017 18.3137 19.3307 21 16.017 21H14.017ZM5.0166 21L5.0166 18C5.0166 16.8954 5.91203 16 7.0166 16H10.0166C10.5689 16 11.0166 15.5523 11.0166 15V9C11.0166 8.44772 10.5689 8 10.0166 8H6.0166C5.46432 8 5.0166 8.44772 5.0166 9V11C5.0166 11.5523 4.56889 12 4.0166 12H3.0166V5H13.0166V15C13.0166 18.3137 10.3303 21 7.0166 21H5.0166Z'
+    );
+    ctx.fill(p);
+    ctx.restore();
+  };
+
+  const renderQuoteToCanvas = async (): Promise<{ dataUrl: string; blob: Blob | null }> => {
     const canvas = document.createElement('canvas');
     canvas.width = 1080;
     canvas.height = 1920;
     const ctx = canvas.getContext('2d')!;
 
-    // 1. Background image or gradient fallback
     const loadImg = (src: string): Promise<HTMLImageElement | null> =>
       new Promise((resolve) => {
+        if (!src) return resolve(null);
         const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => resolve(img);
+        // Jangan pasang crossOrigin pada data: URL karena Safari WebKit bisa gagal decode
+        if (/^https?:\/\//i.test(src)) {
+          img.crossOrigin = 'anonymous';
+        }
+        img.onload = () => {
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            resolve(img);
+          } else {
+            resolve(null);
+          }
+        };
         img.onerror = () => resolve(null);
         img.src = src;
       });
 
-    ctx.fillStyle = '#090d16';
-    ctx.fillRect(0, 0, 1080, 1920);
+    const loadFirstValidImage = async (sources: (string | null | undefined)[]): Promise<HTMLImageElement | null> => {
+      for (const s of sources) {
+        if (!s) continue;
+        const img = await loadImg(s);
+        if (img) return img;
+      }
+      return null;
+    };
 
-    if (bgBase64) {
-      const bgImg = await loadImg(bgBase64);
-      if (bgImg) {
-        const scale = Math.max(1080 / bgImg.width, 1920 / bgImg.height);
-        const w = bgImg.width * scale;
-        const h = bgImg.height * scale;
-        ctx.drawImage(bgImg, (1080 - w) / 2, (1920 - h) / 2, w, h);
+    // Pastikan data URL sudah tersedia bahkan jika tombol diklik sesaat setelah halaman dibuka
+    let activeBgData = bgBase64;
+    if (!activeBgData) {
+      activeBgData = await fetchCandidatesAsDataUrl(getBgCandidates(bgUrl));
+      if (activeBgData) {
+        setBgBase64(activeBgData);
+        setBgBlurredBase64(activeBgData);
       }
     }
 
-    // 2. Dark overlay
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
+    let activeLogoData = logoBase64;
+    if (!activeLogoData) {
+      activeLogoData = await fetchCandidatesAsDataUrl(getLogoCandidates());
+      if (activeLogoData) {
+        setLogoBase64(activeLogoData);
+      }
+    }
+
+    // 1. Background image (or deep emerald ocean fallback)
+    const grad = ctx.createLinearGradient(0, 0, 0, 1920);
+    grad.addColorStop(0, '#04221d');
+    grad.addColorStop(0.5, '#07362e');
+    grad.addColorStop(1, '#031714');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 1080, 1920);
+
+    const bgImg = await loadFirstValidImage([
+      activeBgData,
+      ...getBgCandidates(bgUrl)
+    ]);
+
+    if (bgImg) {
+      const scale = Math.max(1080 / bgImg.naturalWidth, 1920 / bgImg.naturalHeight);
+      const w = bgImg.naturalWidth * scale;
+      const h = bgImg.naturalHeight * scale;
+      ctx.drawImage(bgImg, (1080 - w) / 2, (1920 - h) / 2, w, h);
+    }
+
+    // 2. Dark overlay for legibility
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
     ctx.fillRect(0, 0, 1080, 1920);
 
     // 3. Header: QUOTE OF THE DAY + line + dots
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 24px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
-    ctx.fillText('QUOTE OF THE DAY', 160, 200);
+    ctx.font = '900 24px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
+    ctx.fillText('QUOTE OF THE DAY', 220, 200);
 
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(445, 192);
-    ctx.lineTo(880, 192);
+    ctx.moveTo(495, 192);
+    ctx.lineTo(815, 192);
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(900, 192, 5, 0, Math.PI * 2);
-    ctx.arc(920, 192, 5, 0, Math.PI * 2);
+    ctx.arc(840, 192, 5, 0, Math.PI * 2);
+    ctx.arc(860, 192, 5, 0, Math.PI * 2);
     ctx.fill();
 
     // 4. Wrap Quote Text
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'italic 600 42px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
-    const maxWidth = 760;
-    const lineHeight = 68;
+    ctx.font = 'italic 600 44px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
+    const maxWidth = 640;
+    const lineHeight = 70;
     const paragraphs = String(quoteText || '').split('\n');
     const lines: string[] = [];
 
@@ -207,54 +297,126 @@ export const Dashboard: React.FC<DashboardProps> = ({
       lines.push(currentLine);
     }
 
-    const totalTextHeight = lines.length * lineHeight;
-    let startY = Math.max(380, Math.min(820, 880 - totalTextHeight / 2));
+    const totalBlockHeight = lines.length * lineHeight + 265;
+    let startY = Math.max(420, Math.min(820, 920 - totalBlockHeight / 2));
 
+    // Watermark Quote Icon di belakang teks quote
+    drawQuoteIconOnCanvas(ctx, 460, startY - 170, 420, '#ffffff', 0.06);
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+    ctx.shadowBlur = 20;
+    ctx.shadowOffsetY = 4;
     for (const line of lines) {
-      ctx.fillText(line, 160, startY);
+      ctx.fillText(line, 220, startY);
       startY += lineHeight;
     }
+    ctx.restore();
 
-    // 5. Divider line
-    const dividerY = startY + 50;
+    // 5. Middle Divider line
+    const dividerY = startY + 45;
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(160, dividerY);
-    ctx.lineTo(920, dividerY);
+    ctx.moveTo(220, dividerY);
+    ctx.lineTo(860, dividerY);
     ctx.stroke();
 
-    // 6. Author Name & Role
-    const authorY = dividerY + 85;
+    // 6. Author Badge + Name & Role
+    const badgeX = 220;
+    const badgeY = dividerY + 65;
+    const badgeSize = 85;
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(badgeX, badgeY, badgeSize, badgeSize, 24);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.stroke();
+    ctx.restore();
+
+    drawQuoteIconOnCanvas(ctx, badgeX + 22, badgeY + 22, 40, '#34d399', 1);
+
+    const authorTextX = badgeX + badgeSize + 36;
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 34px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
-    ctx.fillText(quoteName || 'Flow Salon', 160, authorY);
+    ctx.font = '900 34px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
+    ctx.fillText(quoteName || 'Flow Salon', authorTextX, badgeY + 38);
 
     ctx.fillStyle = '#6ee7b7';
-    ctx.font = 'bold 20px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
-    ctx.fillText(String(quoteRole || '').toUpperCase(), 160, authorY + 40);
+    ctx.font = '900 18px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
+    const roleUpper = String(quoteRole || '').toUpperCase().split('').join(' ');
+    ctx.fillText(roleUpper, authorTextX, badgeY + 72);
 
     // 7. Footer: coordinates + line + logo
     ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-    ctx.font = '500 22px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
-    ctx.fillText(`8° 41' 43" S, 115° 11' 36" E`, 160, 1740);
+    ctx.font = '500 24px "Futura PT", "Jost", system-ui, -apple-system, sans-serif';
+    ctx.fillText(`8° 41' 43" S, 115° 11' 36" E`, 220, 1740);
 
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(470, 1732);
-    ctx.lineTo(810, 1732);
+    ctx.moveTo(525, 1732);
+    ctx.lineTo(745, 1732);
     ctx.stroke();
 
-    if (logoBase64) {
-      const logoImg = await loadImg(logoBase64);
-      if (logoImg) {
-        const lw = 95;
-        const lh = (logoImg.height / logoImg.width) * lw;
-        ctx.drawImage(logoImg, 830, 1732 - lh / 2, lw, lh);
-      }
+    const logoImg = await loadFirstValidImage([
+      activeLogoData,
+      ...getLogoCandidates()
+    ]);
+    if (logoImg) {
+      const lw = 90;
+      const lh = (logoImg.naturalHeight / logoImg.naturalWidth) * lw;
+      ctx.drawImage(logoImg, 770, 1732 - lh / 2, lw, lh);
     }
 
-    return canvas.toDataURL('image/jpeg', 0.92);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.92)
+    );
+    return { dataUrl, blob };
+  };
+
+  const triggerBlobOrDataDownload = (blob: Blob | null, dataUrl: string) => {
+    const fileName = `flow-quote-${Date.now()}.jpg`;
+    if (blob && typeof URL !== 'undefined' && URL.createObjectURL) {
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+    } else {
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+  };
+
+  const handleShareOrSaveMobile = async () => {
+    if (!previewQuoteBlob && !previewQuoteUrl) return;
+    try {
+      if (previewQuoteBlob && typeof navigator !== 'undefined' && navigator.share) {
+        const file = new File([previewQuoteBlob], `flow-quote-${Date.now()}.jpg`, { type: 'image/jpeg' });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            files: [file],
+            title: 'Quote of the Day — Flow Salon'
+          });
+          return;
+        }
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+    }
+    if (previewQuoteUrl) {
+      triggerBlobOrDataDownload(previewQuoteBlob, previewQuoteUrl);
+    }
   };
 
   const handleDownload = async () => {
@@ -263,10 +425,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
     try {
       setIsDownloading(true);
       let dataUrl = '';
+      let blob: Blob | null = null;
 
-      // Prioritaskan Direct HTML5 Canvas agar 100% cepat dan bebas bug Safari/Chrome clone node
       try {
-        dataUrl = await renderQuoteToCanvasDataUrl();
+        const res = await renderQuoteToCanvas();
+        dataUrl = res.dataUrl;
+        blob = res.blob;
       } catch (_) {}
 
       if (!dataUrl && quoteRef.current) {
@@ -287,12 +451,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
       if (!dataUrl) throw new Error('Gagal membuat gambar quote');
 
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = `flow-quote-${Date.now()}.jpg`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      setPreviewQuoteUrl(dataUrl);
+      setPreviewQuoteBlob(blob);
+
+      // Di Mac / PC / Android browser biasa, langsung unduh file JPG secara otomatis
+      const isIOS =
+        typeof navigator !== 'undefined' &&
+        (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+      if (!isIOS) {
+        triggerBlobOrDataDownload(blob, dataUrl);
+      }
     } catch (e) {
       alert('Gagal mengunduh gambar quote. Silakan coba lagi.');
     } finally {
@@ -519,6 +689,61 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </button>
 
       </div>
+
+      {/* PREVIEW & MOBILE SHARE/SAVE MODAL (iPhone, Android, Mac) */}
+      {previewQuoteUrl && (
+        <div
+          className="fixed inset-0 z-[9999] bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setPreviewQuoteUrl(null)}
+        >
+          <div
+            className="glass-card p-5 !rounded-3xl max-w-sm w-full bg-[#041f1a]/95 border border-emerald-500/30 shadow-2xl space-y-4 flex flex-col items-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-full flex items-center justify-between">
+              <p className="text-xs font-bold text-emerald-300 uppercase tracking-wider">
+                Hasil Quote Siap Disimpan
+              </p>
+              <button
+                type="button"
+                onClick={() => setPreviewQuoteUrl(null)}
+                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white/70 hover:text-white text-xs font-bold"
+              >
+                Tutup ✕
+              </button>
+            </div>
+
+            <div className="w-full max-h-[60vh] overflow-hidden rounded-2xl border border-white/15 bg-black flex items-center justify-center shadow-xl">
+              <img
+                src={previewQuoteUrl}
+                alt="Flow Quote of the Day"
+                className="max-h-[60vh] w-auto object-contain select-auto"
+              />
+            </div>
+
+            <p className="text-[11px] text-white/70 text-center leading-relaxed">
+              <b>iPhone / Android:</b> Klik tombol <b>Simpan / Bagikan</b> di bawah (atau tekan &amp; tahan gambar lalu pilih <b>Simpan ke Foto</b>).
+            </p>
+
+            <div className="w-full grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={handleShareOrSaveMobile}
+                className="py-3 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#031a15] font-black text-xs flex items-center justify-center gap-1.5 shadow-lg active:scale-95 transition-all"
+              >
+                <span>Simpan / Bagikan</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => triggerBlobOrDataDownload(previewQuoteBlob, previewQuoteUrl)}
+                className="py-3 px-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+              >
+                <span>Unduh File JPG</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* EXPORT NODE (1080x1920 Vertical Portrait) */}
       <div

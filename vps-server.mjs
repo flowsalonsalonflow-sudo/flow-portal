@@ -575,6 +575,33 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
+  // 2c. Endpoint Proxy Gambar Bebas CORS (/api/proxy-image?url=...) untuk Download Quote di Safari Mac/iPhone/Android
+  if (pathname === '/api/proxy-image') {
+    const targetUrl = parsedUrl.searchParams.get('url') || '';
+    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('Invalid image URL');
+    }
+    try {
+      const imgRes = await fetch(targetUrl);
+      if (!imgRes.ok) {
+        res.writeHead(imgRes.status);
+        return res.end('Upstream image error');
+      }
+      const contentType = imgRes.headers.get('content-type') || 'image/jpeg';
+      const arrayBuf = await imgRes.arrayBuffer();
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'public, max-age=86400'
+      });
+      return res.end(Buffer.from(arrayBuf));
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('Proxy image failed');
+    }
+  }
+
   // 3. Endpoint Utama Backend VPS (/api/backend)
   if (pathname === '/api/backend') {
     try {

@@ -218,12 +218,18 @@ export const Attendance: React.FC<AttendanceProps> = ({
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [attendanceHistory, setAttendanceHistory] = useState<HistoryItem[]>(() => {
     try {
+      const emailKey = (user.email || '').toLowerCase().trim();
+      const savedCache = safeGetItem(`flow_history_cache_${emailKey}`);
+      if (savedCache) {
+        const parsed = JSON.parse(savedCache);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
       const saved = safeGetItem(`flow_history_${user.email}`);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
-      const initSaved = safeGetItem(`flow_initial_data_${user.email}`);
+      const initSaved = safeGetItem(`flow_initial_data_cache_${emailKey}`) || safeGetItem(`flow_initial_data_${user.email}`);
       if (initSaved) {
         const parsedInit = JSON.parse(initSaved);
         if (Array.isArray(parsedInit?.history) && parsedInit.history.length > 0) {
@@ -355,12 +361,11 @@ export const Attendance: React.FC<AttendanceProps> = ({
 
   useEffect(() => {
     const fetchHistory = async () => {
-      // Only fetch if history is empty
-      if (attendanceHistory.length > 0) return;
-      
       setIsSyncing(true);
       try {
-        const history = await api.getAttendanceHistory(user.email);
+        // Selalu sinkronkan data terbaru dari server saat membuka halaman Absensi
+        // agar jika pagi sudah absen Masuk (atau dari browser/perangkat lain), status hari ini langsung akurat
+        const history = await api.getAttendanceHistory(user.email, true);
         if (history && Array.isArray(history)) {
           const sorted = [...history].sort((a: any, b: any) => {
             const tA = a.waktu || a.Waktu || a.timestamp || a.Timestamp || "";
@@ -519,13 +524,44 @@ export const Attendance: React.FC<AttendanceProps> = ({
     }
   }, [gps, cabang, lokasiData]);
 
-  const lastTodayRecord = [...attendanceHistory].find(h => {
-    const timeStr = (h as any).waktu || (h as any).Waktu || (h as any).timestamp || (h as any).Timestamp;
-    const date = parseDateHelper(timeStr);
-    return date && date.toDateString() === new Date().toDateString();
-  });
+  const todayPeriodHint = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const todayRecords = useMemo(() => {
+    const todayDateStr = new Date().toDateString();
+    return [...attendanceHistory].filter((h) => {
+      const timeStr = (h as any).waktu || (h as any).Waktu || (h as any).timestamp || (h as any).Timestamp;
+      const date = parseDateHelper(timeStr, todayPeriodHint);
+      return Boolean(date && date.toDateString() === todayDateStr);
+    });
+  }, [attendanceHistory, todayPeriodHint]);
 
-  const isCurrentlyCheckedIn = lastTodayRecord?.jenis === 'Masuk';
+  const todayMasukRecord = useMemo(() => {
+    const masukList = todayRecords.filter(
+      (h) => String(h.jenis || h.Jenis || '').toLowerCase().trim() === 'masuk'
+    );
+    if (masukList.length === 0) return undefined;
+    // Prioritaskan absen Masuk asli (bukan auto Lupa Absen Masuk) dan jam paling awal
+    return [...masukList].sort((a: any, b: any) => {
+      const stA = String(a.status_lokasi || a.Status_Lokasi || a.statusLokasi || '').toLowerCase();
+      const stB = String(b.status_lokasi || b.Status_Lokasi || b.statusLokasi || '').toLowerCase();
+      const isLupaA = stA.includes('lupa absen') ? 1 : 0;
+      const isLupaB = stB.includes('lupa absen') ? 1 : 0;
+      if (isLupaA !== isLupaB) return isLupaA - isLupaB;
+      const tA = parseDateHelper(a.waktu || a.Waktu || a.timestamp || a.Timestamp, todayPeriodHint)?.getTime() || 0;
+      const tB = parseDateHelper(b.waktu || b.Waktu || b.timestamp || b.Timestamp, todayPeriodHint)?.getTime() || 0;
+      return tA - tB;
+    })[0];
+  }, [todayRecords, todayPeriodHint]);
+
+  const todayPulangRecord = useMemo(() => {
+    return todayRecords.find(
+      (h) => String(h.jenis || h.Jenis || '').toLowerCase().trim() === 'pulang'
+    );
+  }, [todayRecords]);
+
+  const hasCheckedInToday = Boolean(todayMasukRecord);
+  const hasCheckedOutToday = Boolean(todayPulangRecord);
+  const lastTodayRecord = todayMasukRecord || todayRecords[0];
+  const isCurrentlyCheckedIn = hasCheckedInToday;
 
   const [lupaAbsenMasuk, setLupaAbsenMasuk] = useState(false);
 
@@ -597,16 +633,19 @@ export const Attendance: React.FC<AttendanceProps> = ({
   };
 
   useEffect(() => {
-    if (isCurrentlyCheckedIn) {
-      setLupaAbsenMasuk(false);
+    if (hasCheckedInToday) {
+      // Jika sudah absen Masuk hari ini, matikan mode Lupa Absen Masuk dan kunci ke tab Pulang
+      if (lupaAbsenMasuk) setLupaAbsenMasuk(false);
       setJenis('Pulang');
-      setShift(lastTodayRecord?.shift || '');
-      if (!cabang) setCabang(lastTodayRecord?.cabang || '');
+      const recShift = todayMasukRecord?.shift || todayMasukRecord?.Shift || '';
+      const recCabang = todayMasukRecord?.cabang || todayMasukRecord?.Cabang || '';
+      if (recShift) setShift(recShift);
+      if (!cabang && recCabang) setCabang(recCabang);
     } else if (!lupaAbsenMasuk) {
+      // Jika belum absen Masuk dan belum klik tombol Lupa Absen Masuk, kunci di tab Masuk
       setJenis('Masuk');
-      setShift('');
     }
-  }, [isCurrentlyCheckedIn, lastTodayRecord, lupaAbsenMasuk]);
+  }, [hasCheckedInToday, todayMasukRecord, lupaAbsenMasuk]);
 
   const handleAbsen = async () => {
     if (!photo || !shift || !cabang) return alert("Lengkapi data (Foto, Shift, dan Cabang).");
@@ -813,7 +852,24 @@ export const Attendance: React.FC<AttendanceProps> = ({
       return hariIzin.filter(iz => (iz.nama || iz.Nama || "").toLowerCase().trim() === uName);
     })();
 
-    attendanceHistory.forEach(item => {
+    // Urutkan agar baris Masuk asli (bukan Lupa Absen Masuk) & jam Masuk paling pagi diproses lebih dulu
+    const orderedHistory = [...attendanceHistory].sort((a: any, b: any) => {
+      const jA = String(a.jenis || a.Jenis || '').toLowerCase().trim();
+      const jB = String(b.jenis || b.Jenis || '').toLowerCase().trim();
+      const stA = String(a.status_lokasi || a.Status_Lokasi || a.statusLokasi || '').toLowerCase();
+      const stB = String(b.status_lokasi || b.Status_Lokasi || b.statusLokasi || '').toLowerCase();
+      const lupaA = stA.includes('lupa absen') ? 1 : 0;
+      const lupaB = stB.includes('lupa absen') ? 1 : 0;
+      if (jA === 'masuk' && jB === 'masuk' && lupaA !== lupaB) {
+        return lupaA - lupaB;
+      }
+      const dA = parseDateHelper(a.waktu || a.Waktu || a.timestamp || a.Timestamp, targetP)?.getTime() || 0;
+      const dB = parseDateHelper(b.waktu || b.Waktu || b.timestamp || b.Timestamp, targetP)?.getTime() || 0;
+      if (jA === 'masuk' && jB === 'masuk') return dA - dB;
+      return dB - dA;
+    });
+
+    orderedHistory.forEach(item => {
       const timeStr = (item.waktu || item.Waktu || item.timestamp || item.Timestamp || "");
       const date = parseDateHelper(timeStr, targetP);
       if (!date) return;
@@ -1388,34 +1444,62 @@ export const Attendance: React.FC<AttendanceProps> = ({
             <div className="space-y-3">
               <div className="flex gap-2">
                 <button
-                  disabled={isCurrentlyCheckedIn || loading}
+                  type="button"
+                  disabled={hasCheckedInToday || loading}
                   onClick={() => {
+                    if (hasCheckedInToday) return;
                     setLupaAbsenMasuk(false);
                     setJenis('Masuk');
                   }}
-                  className={`flex-1 py-4 rounded-xl text-xs font-medium transition-all ${
-                    jenis === 'Masuk' ? 'active-emerald-tab' : 'bg-white/5 opacity-60'
+                  className={`flex-1 py-4 rounded-xl text-xs font-medium transition-all flex items-center justify-center gap-1.5 ${
+                    hasCheckedInToday
+                      ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300/70 cursor-not-allowed'
+                      : jenis === 'Masuk'
+                      ? 'active-emerald-tab'
+                      : 'bg-white/5 opacity-60 hover:opacity-90'
                   }`}
                 >
-                  Masuk {isCurrentlyCheckedIn && "✓"}
+                  <span>Masuk</span>
+                  {hasCheckedInToday && <span className="text-[11px] font-bold">✓ (Sudah Absen)</span>}
                 </button>
                 <button
-                  disabled={loading}
+                  type="button"
+                  disabled={(!hasCheckedInToday && !lupaAbsenMasuk) || hasCheckedOutToday || loading}
                   onClick={() => {
-                    if (!isCurrentlyCheckedIn) {
-                      setLupaAbsenMasuk(true);
-                    }
+                    if (!hasCheckedInToday && !lupaAbsenMasuk) return;
+                    if (hasCheckedOutToday) return;
                     setJenis('Pulang');
                   }}
-                  className={`flex-1 py-4 rounded-xl text-xs font-medium transition-all ${
-                    jenis === 'Pulang' ? 'active-emerald-tab' : 'bg-white/5 opacity-60'
+                  className={`flex-1 py-4 rounded-xl text-xs font-medium transition-all flex items-center justify-center gap-1.5 ${
+                    hasCheckedOutToday
+                      ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300/70 cursor-not-allowed'
+                      : !hasCheckedInToday && !lupaAbsenMasuk
+                      ? 'bg-white/5 text-white/35 border border-white/5 cursor-not-allowed'
+                      : jenis === 'Pulang'
+                      ? 'active-emerald-tab'
+                      : 'bg-white/5 opacity-60 hover:opacity-90'
                   }`}
                 >
-                  Pulang
+                  {!hasCheckedInToday && !lupaAbsenMasuk && <span className="text-[11px]">🔒</span>}
+                  <span>Pulang</span>
+                  {hasCheckedOutToday && <span className="text-[11px] font-bold">✓ (Sudah Absen)</span>}
                 </button>
               </div>
 
-              {!isCurrentlyCheckedIn && !lupaAbsenMasuk && (
+              {hasCheckedInToday && !hasCheckedOutToday && (
+                <div className="py-2 px-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between text-[11px] text-emerald-300">
+                  <span>✓ Sudah Absen Masuk hari ini</span>
+                  <span className="font-bold">Silakan Absen Pulang saat selesai shift</span>
+                </div>
+              )}
+
+              {hasCheckedInToday && hasCheckedOutToday && (
+                <div className="py-2.5 px-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-center text-[11px] font-bold text-emerald-300">
+                  ✓ Absensi Masuk & Pulang hari ini sudah lengkap
+                </div>
+              )}
+
+              {!hasCheckedInToday && !hasCheckedOutToday && !lupaAbsenMasuk && !isSyncing && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1425,11 +1509,11 @@ export const Attendance: React.FC<AttendanceProps> = ({
                   className="w-full py-2.5 px-4 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 text-amber-300 text-[11px] font-semibold flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
                 >
                   <AlertTriangle size={13} className="text-amber-400 shrink-0" />
-                  <span>Lupa Absen Masuk? Klik untuk Beralih ke Absen Pulang</span>
+                  <span>Lupa Absen Masuk? Klik untuk Buka Kunci Absen Pulang</span>
                 </button>
               )}
 
-              {!isCurrentlyCheckedIn && lupaAbsenMasuk && (
+              {!hasCheckedInToday && !hasCheckedOutToday && lupaAbsenMasuk && (
                 <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/30 space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-amber-300 text-[11px] font-bold">
@@ -1442,9 +1526,9 @@ export const Attendance: React.FC<AttendanceProps> = ({
                         setLupaAbsenMasuk(false);
                         setJenis('Masuk');
                       }}
-                      className="text-[10px] text-white/60 hover:text-white underline"
+                      className="text-[10px] text-amber-200 hover:text-white underline font-bold"
                     >
-                      Batal
+                      Batal (Kembali ke Masuk)
                     </button>
                   </div>
                   <p className="text-[10px] text-amber-100/80 leading-relaxed">
@@ -1569,10 +1653,11 @@ export const Attendance: React.FC<AttendanceProps> = ({
 
           <button 
             onClick={handleAbsen} 
-            disabled={loading || !photo || isInsideRadius === false || (!gps && allowedRadius !== 0)} 
-            className={`glass-button w-full !rounded-2xl ${(!photo || loading || isInsideRadius === false || (!gps && allowedRadius !== 0)) ? 'opacity-60' : 'active-emerald-tab'}`}
+            disabled={loading || (hasCheckedInToday && hasCheckedOutToday) || !photo || isInsideRadius === false || (!gps && allowedRadius !== 0)} 
+            className={`glass-button w-full !rounded-2xl ${(!photo || loading || (hasCheckedInToday && hasCheckedOutToday) || isInsideRadius === false || (!gps && allowedRadius !== 0)) ? 'opacity-60' : 'active-emerald-tab'}`}
           >
             {loading ? "Menyimpan Absensi..." : 
+             (hasCheckedInToday && hasCheckedOutToday) ? "Absensi Hari Ini Sudah Lengkap ✓" :
              !photo ? "Ambil Foto Dulu" :
              isInsideRadius === false ? "Diluar Radius" : 
              (!gps && allowedRadius !== 0) ? "GPS Belum Aktif" :

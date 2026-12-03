@@ -480,7 +480,8 @@ export const api = {
     }
     
     try {
-      const res = await fetchWithTimeout(`${GAS_URL}?action=get_history&email=${encodeURIComponent(email)}&cb=${Date.now()}`);
+      const forceParam = forceRefresh ? '&force=1' : '';
+      const res = await fetchWithTimeout(`${GAS_URL}?action=get_history&email=${encodeURIComponent(email)}${forceParam}&cb=${Date.now()}`);
       if (res && res.status === "error") {
         console.error("History Fetch Error:", res.message);
       } else if (Array.isArray(res)) {

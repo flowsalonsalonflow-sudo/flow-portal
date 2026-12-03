@@ -1595,6 +1595,23 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       const stLok = String(att.status_lokasi || att.Status_Lokasi || att.Status || '');
       if (!stLok.toLowerCase().includes('pending lupa absen masuk')) return;
 
+      const attNameLow = String(att.Nama || att.nama || '').toLowerCase().trim();
+      const attDate = att.Tanggal || '';
+      // Jika di tanggal yang sama karyawan tersebut sudah punya absen Masuk asli (bukan Lupa Absen Masuk), abaikan klaim duplikat ini
+      const hasRealMasukOnSameDay = attendanceData.some((other) => {
+        if (other === att) return false;
+        const otherName = String(other.Nama || other.nama || '').toLowerCase().trim();
+        const otherJenis = String(other.Jenis || other.jenis || '').toLowerCase().trim();
+        const otherStLok = String(other.status_lokasi || other.Status_Lokasi || other.Status || '').toLowerCase();
+        return (
+          otherName === attNameLow &&
+          other.Tanggal === attDate &&
+          otherJenis === 'masuk' &&
+          !otherStLok.includes('lupa absen')
+        );
+      });
+      if (hasRealMasukOnSameDay) return;
+
       const accMatch = stLok.match(/ACC=(\d{1,2}:\d{2})/i);
       const shiftStr = String(att.Shift || att.shift || 'Pagi');
       const defaultAcc = shiftStr.toLowerCase().includes('siang') ? '13:15' : '09:15';
@@ -1788,7 +1805,16 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             const isKrusial = isWeekend || isLateMonth || isHK || isHL;
 
             const dayAtt = userHistory.filter(a => a.Tanggal === dateStr);
-            const checkIn = dayAtt.find(a => (a.Jenis || a.jenis || '').toLowerCase() === 'masuk');
+            const checkIn = [...dayAtt]
+              .filter(a => (a.Jenis || a.jenis || '').toLowerCase() === 'masuk')
+              .sort((a, b) => {
+                const stA = String(a.status_lokasi || a.Status_Lokasi || a.Status || '').toLowerCase();
+                const stB = String(b.status_lokasi || b.Status_Lokasi || b.Status || '').toLowerCase();
+                const lupaA = stA.includes('lupa absen') ? 1 : 0;
+                const lupaB = stB.includes('lupa absen') ? 1 : 0;
+                if (lupaA !== lupaB) return lupaA - lupaB;
+                return getTimeMinutes(a.Jam) - getTimeMinutes(b.Jam);
+              })[0];
             const checkOut = dayAtt.find(a => (a.Jenis || a.jenis || '').toLowerCase() === 'pulang');
             
             if (isHL) {
@@ -4597,7 +4623,16 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                                         const dateLabel = `${dayName} ${String(i).padStart(2, '0')} ${dateObj.toLocaleDateString('id-ID', { month: 'short' })}`;
                                         
                                         const dayAtt = attendanceData.filter(a => (a.Nama || '').toLowerCase().trim() === normalizedSelectedName && a.Tanggal === dateStr);
-                                        const checkIn = dayAtt.find(a => (a.Jenis || '').toLowerCase() === 'masuk');
+                                        const checkIn = [...dayAtt]
+                                          .filter(a => (a.Jenis || a.jenis || '').toLowerCase() === 'masuk')
+                                          .sort((a, b) => {
+                                            const stA = String(a.status_lokasi || a.Status_Lokasi || a.Status || '').toLowerCase();
+                                            const stB = String(b.status_lokasi || b.Status_Lokasi || b.Status || '').toLowerCase();
+                                            const lupaA = stA.includes('lupa absen') ? 1 : 0;
+                                            const lupaB = stB.includes('lupa absen') ? 1 : 0;
+                                            if (lupaA !== lupaB) return lupaA - lupaB;
+                                            return getTimeMinutes(a.Jam) - getTimeMinutes(b.Jam);
+                                          })[0];
                                         const checkOut = dayAtt.find(a => (a.Jenis || '').toLowerCase() === 'pulang');
 
                                         const hk = hariKhusus.find(h => parseSheetDate(h.tanggal || h.Tanggal) === dateStr);

@@ -1251,7 +1251,16 @@ function calculateStatsBackend(history, year, monthIndex, jamKhusus, hariKhususD
         else if (effectiveShift === 'siang') { jM = t_m_s; jP = t_p_s; }
         else if (effectiveShift === 'full') { jM = t_m_f; jP = t_p_f; }
 
-        const masukEntries = entries.filter(e => (e.item.jenis || e.item.Jenis || '').toLowerCase() === 'masuk');
+        const masukEntries = entries
+          .filter(e => (e.item.jenis || e.item.Jenis || '').toLowerCase() === 'masuk')
+          .sort((a, b) => {
+            const stA = String(a.item.status_lokasi || a.item.Status_Lokasi || a.item.Status || '').toLowerCase();
+            const stB = String(b.item.status_lokasi || b.item.Status_Lokasi || b.item.Status || '').toLowerCase();
+            const lupaA = stA.indexOf('lupa absen') !== -1 ? 1 : 0;
+            const lupaB = stB.indexOf('lupa absen') !== -1 ? 1 : 0;
+            if (lupaA !== lupaB) return lupaA - lupaB;
+            return a.date.getTime() - b.date.getTime();
+          });
         const pulangEntries = entries.filter(e => (e.item.jenis || e.item.Jenis || '').toLowerCase() === 'pulang');
 
         let isHalfDay = false;
@@ -1651,9 +1660,12 @@ function submitAbsen(p){
   const sheet = getQuarterSheet("Absensi",["Waktu","Nama","Email","Jenis","Shift","Cabang","GPS","Status_Lokasi","Link_Foto_Drive","Progress_Materi"], rowDate);
   if (sheet.getLastColumn() < 10) sheet.getRange(1, 10).setValue("Progress_Materi").setFontWeight("bold").setBackground("#d1fadf");
 
-  // Cegah duplikasi jika data dari antrean offline / retry sebenarnya sudah masuk di hari yang sama
+  // Cegah duplikasi jika data dari antrean offline / retry sebenarnya sudah masuk di hari yang sama,
+  // serta cek apakah karyawan sudah punya absen Masuk di hari yang sama agar tidak pernah membuat baris Lupa Absen Masuk palsu
+  let alreadyHasMasukToday = false;
   try {
     const targetEmail = (p.email || "").toString().toLowerCase().trim();
+    const targetNama = (p.nama || "").toString().toLowerCase().trim();
     const targetJenis = (p.jenis || "").toString().toLowerCase().trim();
     const targetDateStr = rowDate.toLocaleDateString('en-CA');
     const rows = sheet.getDataRange().getValues();
@@ -1661,16 +1673,24 @@ function submitAbsen(p){
       const headers = rows[0].map(function(h) { return h.toString().toLowerCase().trim(); });
       const idxWaktu = headers.indexOf("waktu");
       const idxEmail = headers.indexOf("email");
+      const idxNama = headers.indexOf("nama");
       const idxJenis = headers.indexOf("jenis");
-      if (idxWaktu !== -1 && idxEmail !== -1 && idxJenis !== -1) {
+      if (idxWaktu !== -1 && (idxEmail !== -1 || idxNama !== -1) && idxJenis !== -1) {
         for (let i = rows.length - 1; i >= 1; i--) {
           const r = rows[i];
-          const rEmail = (r[idxEmail] || "").toString().toLowerCase().trim();
+          const rEmail = idxEmail !== -1 ? (r[idxEmail] || "").toString().toLowerCase().trim() : "";
+          const rNama = idxNama !== -1 ? (r[idxNama] || "").toString().toLowerCase().trim() : "";
           const rJenis = (r[idxJenis] || "").toString().toLowerCase().trim();
-          if (rEmail === targetEmail && rJenis === targetJenis) {
+          const isSameUser = (targetEmail && rEmail === targetEmail) || (targetNama && rNama === targetNama);
+          if (isSameUser) {
             const rWaktu = r[idxWaktu] instanceof Date ? r[idxWaktu] : new Date(r[idxWaktu]);
             if (!isNaN(rWaktu.getTime()) && rWaktu.toLocaleDateString('en-CA') === targetDateStr) {
-              return response({status:"sukses", deduplicated: true});
+              if (rJenis === "masuk") {
+                alreadyHasMasukToday = true;
+              }
+              if (rJenis === targetJenis) {
+                return response({status:"sukses", deduplicated: true});
+              }
             }
           }
         }
@@ -1682,8 +1702,9 @@ function submitAbsen(p){
 
   let photoUrl = p.foto && p.foto.startsWith("data:image") ? saveFile(p.foto, FOLDER_ID_ABSEN, "Absen_" + p.nama + "_" + rowDate.getTime()) : p.foto || "";
 
-  // Jika karyawan klik tombol "Lupa Absen Masuk", otomatis tambahkan baris Masuk (Default +3j 1m = 1/2 Hari dengan status Pending Lupa Absen Masuk sampai di-ACC HR menjadi +15m Telat)
-  if (p.lupaAbsenMasuk && p.autoMasukTimestamp && String(p.jenis || "").toLowerCase() === "pulang") {
+  // Jika karyawan klik tombol "Lupa Absen Masuk" DAN benar-benar belum ada absen Masuk hari ini,
+  // otomatis tambahkan baris Masuk (Default +3j 1m = 1/2 Hari dengan status Pending Lupa Absen Masuk sampai di-ACC HR menjadi +15m Telat)
+  if (!alreadyHasMasukToday && p.lupaAbsenMasuk && p.autoMasukTimestamp && String(p.jenis || "").toLowerCase() === "pulang") {
     try {
       const autoMasukDate = new Date(p.autoMasukTimestamp);
       if (!isNaN(autoMasukDate.getTime())) {

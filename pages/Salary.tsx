@@ -703,7 +703,16 @@ export const Salary: React.FC<SalaryProps> = ({
         jamPulangMins = targetPulangFull;
       }
 
-      const masukEntries = entries.filter(e => (e.item.jenis || e.item.Jenis || "").toLowerCase() === "masuk");
+      const masukEntries = entries
+        .filter(e => (e.item.jenis || e.item.Jenis || "").toLowerCase() === "masuk")
+        .sort((a, b) => {
+          const stA = String(a.item.status_lokasi || a.item.Status_Lokasi || a.item.Status || "").toLowerCase();
+          const stB = String(b.item.status_lokasi || b.item.Status_Lokasi || b.item.Status || "").toLowerCase();
+          const lupaA = stA.includes("lupa absen") ? 1 : 0;
+          const lupaB = stB.includes("lupa absen") ? 1 : 0;
+          if (lupaA !== lupaB) return lupaA - lupaB;
+          return a.date.getTime() - b.date.getTime();
+        });
       const pulangEntries = entries.filter(e => (e.item.jenis || e.item.Jenis || "").toLowerCase() === "pulang");
 
       let isHalfDay = false;
@@ -1027,7 +1036,16 @@ export const Salary: React.FC<SalaryProps> = ({
           jamPulangMins = targetPulangFull;
         }
 
-        const masukEntries = entries.filter(e => (e.item.jenis || e.item.Jenis || "").toLowerCase() === "masuk");
+        const masukEntries = entries
+          .filter(e => (e.item.jenis || e.item.Jenis || "").toLowerCase() === "masuk")
+          .sort((a, b) => {
+            const stA = String(a.item.status_lokasi || a.item.Status_Lokasi || a.item.Status || "").toLowerCase();
+            const stB = String(b.item.status_lokasi || b.item.Status_Lokasi || b.item.Status || "").toLowerCase();
+            const lupaA = stA.includes("lupa absen") ? 1 : 0;
+            const lupaB = stB.includes("lupa absen") ? 1 : 0;
+            if (lupaA !== lupaB) return lupaA - lupaB;
+            return a.date.getTime() - b.date.getTime();
+          });
         const pulangEntries = entries.filter(e => (e.item.jenis || e.item.Jenis || "").toLowerCase() === "pulang");
 
         let isHalfDay = false;

@@ -616,12 +616,46 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
+        const getRecordDateKey = (val) => {
+          if (!val) return '';
+          const d = new Date(val);
+          if (!isNaN(d.getTime())) {
+            return new Intl.DateTimeFormat('en-CA', {
+              timeZone: 'Asia/Jakarta',
+              year: 'numeric',
+              month: '2-digit',
+              day: '2-digit'
+            }).format(d);
+          }
+          const s = String(val).trim();
+          const mIso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+          if (mIso) return `${mIso[1]}-${mIso[2]}-${mIso[3]}`;
+          return s.split(/[ ,T]+/)[0];
+        };
+
         const fetchHistoryFromGas = async () => {
           const upstream = await fetch(`${GAS_URL}?${qs}`);
           const data = await upstream.json();
           if (Array.isArray(data)) {
-            dbCache.historyByEmail[email] = data;
+            // Pertahankan record absensi lokal di VPS yang baru masuk & masih dalam proses antrean ke Google Sheets
+            const existingLocal = Array.isArray(dbCache.historyByEmail[email]) ? dbCache.historyByEmail[email] : [];
+            const nowMs = Date.now();
+            const unsyncedRecent = existingLocal.filter((loc) => {
+              const locTime = new Date(loc.timestamp || loc.waktu || loc.Waktu || 0).getTime();
+              if (!locTime || nowMs - locTime > 15 * 60 * 1000) return false;
+              const locDateKey = getRecordDateKey(loc.timestamp || loc.waktu || loc.Waktu);
+              const locJenis = String(loc.jenis || loc.Jenis || '').toLowerCase().trim();
+              const existsInGas = data.some((rem) => {
+                const remDateKey = getRecordDateKey(rem.waktu || rem.Waktu || rem.timestamp);
+                const remJenis = String(rem.jenis || rem.Jenis || '').toLowerCase().trim();
+                return remDateKey === locDateKey && remJenis === locJenis;
+              });
+              return !existsInGas;
+            });
+            const merged = [...unsyncedRecent, ...data];
+            dbCache.historyByEmail[email] = merged;
             saveDb();
+            return merged;
           }
           return data;
         };
@@ -791,21 +825,66 @@ const server = http.createServer(async (req, res) => {
           const timestampMs = isNaN(clickTime.getTime()) ? Date.now() : clickTime.getTime();
           const isoTime = new Date(timestampMs).toISOString();
           const emailKey = (payload.email || '').toLowerCase().trim();
+          const targetJenis = String(payload.jenis || 'Masuk').toLowerCase().trim();
 
-          // Simpan foto selfie langsung di disk VPS agar ringan & super cepat
-          const vpsPhotoUrl = saveBase64PhotoToVps(payload.foto, payload.nama, timestampMs, req.headers.host);
+          const toJktDateKey = (val) => {
+            if (!val) return '';
+            const d = new Date(val);
+            if (!isNaN(d.getTime())) {
+              return new Intl.DateTimeFormat('en-CA', {
+                timeZone: 'Asia/Jakarta',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit'
+              }).format(d);
+            }
+            return String(val).split(/[ ,T]+/)[0];
+          };
+          const todayKey = toJktDateKey(isoTime);
 
           // Masukkan langsung ke riwayat di VPS
           if (!Array.isArray(dbCache.historyByEmail[emailKey])) {
             dbCache.historyByEmail[emailKey] = [];
           }
 
-          // Jika menggunakan tombol Lupa Absen Masuk, catat juga auto-Masuk (Default +3j 1m = 1/2 Hari dengan status Pending Lupa Absen Masuk) di cache VPS
+          // Cek apakah di hari yang sama karyawan sudah punya absen Masuk / Pulang
+          const alreadyHasMasukToday = dbCache.historyByEmail[emailKey].some((item) => {
+            const j = String(item.jenis || item.Jenis || '').toLowerCase().trim();
+            const dKey = toJktDateKey(item.waktu || item.Waktu || item.timestamp || item.Timestamp);
+            return j === 'masuk' && dKey === todayKey;
+          });
+          const alreadyHasPulangToday = dbCache.historyByEmail[emailKey].some((item) => {
+            const j = String(item.jenis || item.Jenis || '').toLowerCase().trim();
+            const dKey = toJktDateKey(item.waktu || item.Waktu || item.timestamp || item.Timestamp);
+            return j === 'pulang' && dKey === todayKey;
+          });
+
+          // Jika sudah absen Masuk hari ini dan mengirim Masuk lagi, langsung kembalikan sukses tanpa duplikasi
+          if (targetJenis === 'masuk' && alreadyHasMasukToday) {
+            return sendJson(res, 200, {
+              status: 'sukses',
+              deduplicated: true,
+              message: 'Anda sudah tercatat Absen Masuk hari ini.'
+            }, req);
+          }
+
+          // Jika sudah absen Masuk hari ini tapi payload membawa flag lupaAbsenMasuk, matikan flag tersebut agar tidak pernah membuat baris Masuk ke-2 (12:01)
+          const effectiveLupaAbsenMasuk = Boolean(
+            payload.lupaAbsenMasuk &&
+            payload.autoMasukTimestamp &&
+            targetJenis === 'pulang' &&
+            !alreadyHasMasukToday
+          );
+
+          // Simpan foto selfie langsung di disk VPS agar ringan & super cepat
+          const vpsPhotoUrl = saveBase64PhotoToVps(payload.foto, payload.nama, timestampMs, req.headers.host);
+
+          // Jika benar-benar Lupa Absen Masuk (belum ada Masuk hari ini), catat juga auto-Masuk di cache VPS
           const autoStatusLok =
             payload.autoMasukStatusLokasi ||
             `${payload.statusLokasi || '0 Meter'} (Pending Lupa Absen Masuk | ACC=${payload.approvedLateTime || '09:15'})`;
 
-          if (payload.lupaAbsenMasuk && payload.autoMasukTimestamp && String(payload.jenis || '').toLowerCase() === 'pulang') {
+          if (effectiveLupaAbsenMasuk) {
             dbCache.historyByEmail[emailKey].unshift({
               waktu: payload.autoMasukTimestamp,
               timestamp: payload.autoMasukTimestamp,
@@ -820,47 +899,65 @@ const server = http.createServer(async (req, res) => {
             });
           }
 
-          dbCache.historyByEmail[emailKey].unshift({
-            waktu: isoTime,
-            timestamp: isoTime,
-            nama: payload.nama,
-            email: payload.email,
-            jenis: payload.jenis,
-            shift: payload.shift,
-            cabang: payload.cabang,
-            status_lokasi: payload.statusLokasi,
-            link_foto_drive: vpsPhotoUrl,
-            progress_materi: payload.materi || '-'
-          });
-
-          // Juga tambahkan ke cache get_all_history di VPS agar HR Hub langsung melihat absen baru detik itu juga
-          const allHistKey = 'get_all_history__action=get_all_history';
-          if (dbCache.salaryCache[allHistKey] && Array.isArray(dbCache.salaryCache[allHistKey].history)) {
-            if (payload.lupaAbsenMasuk && payload.autoMasukTimestamp && String(payload.jenis || '').toLowerCase() === 'pulang') {
-              dbCache.salaryCache[allHistKey].history.unshift({
-                waktu: payload.autoMasukTimestamp,
-                nama: payload.nama,
-                email: payload.email,
-                jenis: 'Masuk',
-                shift: payload.shift,
-                cabang: payload.cabang,
-                status_lokasi: autoStatusLok
-              });
-            }
-            dbCache.salaryCache[allHistKey].history.unshift({
+          if (!(targetJenis === 'pulang' && alreadyHasPulangToday)) {
+            dbCache.historyByEmail[emailKey].unshift({
               waktu: isoTime,
+              timestamp: isoTime,
               nama: payload.nama,
               email: payload.email,
               jenis: payload.jenis,
               shift: payload.shift,
-              cabang: payload.cabang
+              cabang: payload.cabang,
+              status_lokasi: payload.statusLokasi,
+              link_foto_drive: vpsPhotoUrl,
+              progress_materi: payload.materi || '-'
             });
           }
 
-          // Antrekan ke Google Sheets di latar belakang
+          // Juga tambahkan ke cache get_all_history di VPS agar HR Hub langsung melihat absen baru detik itu juga
+          const allHistKey = 'get_all_history__action=get_all_history';
+          if (dbCache.salaryCache[allHistKey] && Array.isArray(dbCache.salaryCache[allHistKey].history)) {
+            if (effectiveLupaAbsenMasuk) {
+              dbCache.salaryCache[allHistKey].history.unshift({
+                Waktu: payload.autoMasukTimestamp,
+                waktu: payload.autoMasukTimestamp,
+                Nama: payload.nama,
+                nama: payload.nama,
+                email: payload.email,
+                Jenis: 'Masuk',
+                jenis: 'Masuk',
+                Shift: payload.shift,
+                shift: payload.shift,
+                Cabang: payload.cabang,
+                cabang: payload.cabang,
+                status_lokasi: autoStatusLok
+              });
+            }
+            if (!(targetJenis === 'pulang' && alreadyHasPulangToday)) {
+              dbCache.salaryCache[allHistKey].history.unshift({
+                Waktu: isoTime,
+                waktu: isoTime,
+                Nama: payload.nama,
+                nama: payload.nama,
+                email: payload.email,
+                Jenis: payload.jenis,
+                jenis: payload.jenis,
+                Shift: payload.shift,
+                shift: payload.shift,
+                Cabang: payload.cabang,
+                cabang: payload.cabang
+              });
+            }
+          }
+
+          // Antrekan ke Google Sheets di latar belakang (pastikan lupaAbsenMasuk sudah difilter dengan effectiveLupaAbsenMasuk)
           dbCache.localAbsensiQueue.push({
             queuedAt: new Date().toISOString(),
-            payload: { ...payload, timestamp: isoTime }
+            payload: {
+              ...payload,
+              timestamp: isoTime,
+              lupaAbsenMasuk: effectiveLupaAbsenMasuk
+            }
           });
           saveDb();
 

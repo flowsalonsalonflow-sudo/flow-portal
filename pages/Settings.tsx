@@ -16,43 +16,43 @@ export const Settings: React.FC<SettingsProps> = ({ user, currentBg, onUpdateBg 
   
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
 
-  // UPDATE PRESET WALLPAPER - Points to your cPanel folder
+  // PRESET WALLPAPER LOKAL DI VPS (public/background/)
   const presets = [
-    'https://flowsalon.id/background/airplane-1.jpg',
-    'https://flowsalon.id/background/airplane-2.jpg',
-    'https://flowsalon.id/background/amsterdam.jpg',
-    'https://flowsalon.id/background/balloon.jpg',
-    'https://flowsalon.id/background/Beach.JPG',
-    'https://flowsalon.id/background/Bike-1.JPG',
-    'https://flowsalon.id/background/Bike-2.JPG',
-    'https://flowsalon.id/background/boat-1.jpg',
-    'https://flowsalon.id/background/Boat.JPG',
-    'https://flowsalon.id/background/boat-2.jpg',
-    'https://flowsalon.id/background/bromo.jpg',
-    'https://flowsalon.id/background/california.jpg',
-    'https://flowsalon.id/background/Car-1.JPG',
-    'https://flowsalon.id/background/Car-2.JPG',
-    'https://flowsalon.id/background/Car-3.JPG',
-    'https://flowsalon.id/background/Car-4.JPG',
-    'https://flowsalon.id/background/Car-5.JPG',
-    'https://flowsalon.id/background/Chair.JPG',
-    'https://flowsalon.id/background/florida.webp',
-    'https://flowsalon.id/background/karang.webp',
-    'https://flowsalon.id/background/kyoto-2.jpg',
-    'https://flowsalon.id/background/kyoto-3.JPG',
-    'https://flowsalon.id/background/kyoto.webp',
-    'https://flowsalon.id/background/laut.webp',
-    'https://flowsalon.id/background/leaves-1.jpg',
-    'https://flowsalon.id/background/lombok.jpg',
-    'https://flowsalon.id/background/makah.webp',
-    'https://flowsalon.id/background/People-2.JPG',
-    'https://flowsalon.id/background/People.JPG',
-    'https://flowsalon.id/background/pinus.webp',
-    'https://flowsalon.id/background/russia.webp',
-    'https://flowsalon.id/background/sawah.webp',
-    'https://flowsalon.id/background/Sport-1.JPG',
-    'https://flowsalon.id/background/trip.JPG',
-    'https://flowsalon.id/background/whale.jpg'
+    './background/airplane-1.jpg',
+    './background/airplane-2.jpg',
+    './background/amsterdam.jpg',
+    './background/balloon.jpg',
+    './background/Beach.JPG',
+    './background/Bike-1.JPG',
+    './background/Bike-2.JPG',
+    './background/boat-1.jpg',
+    './background/Boat.JPG',
+    './background/boat-2.jpg',
+    './background/bromo.jpg',
+    './background/california.jpg',
+    './background/Car-1.JPG',
+    './background/Car-2.JPG',
+    './background/Car-3.JPG',
+    './background/Car-4.JPG',
+    './background/Car-5.JPG',
+    './background/Chair.JPG',
+    './background/florida.webp',
+    './background/karang.webp',
+    './background/kyoto-2.jpg',
+    './background/kyoto-3.JPG',
+    './background/kyoto.webp',
+    './background/laut.webp',
+    './background/leaves-1.jpg',
+    './background/lombok.jpg',
+    './background/makah.webp',
+    './background/People-2.JPG',
+    './background/People.JPG',
+    './background/pinus.webp',
+    './background/russia.webp',
+    './background/sawah.webp',
+    './background/Sport-1.JPG',
+    './background/trip.JPG',
+    './background/whale.jpg'
   ].sort((a, b) => {
     const nameA = a.split('/').pop()?.toLowerCase() || '';
     const nameB = b.split('/').pop()?.toLowerCase() || '';
@@ -63,18 +63,17 @@ export const Settings: React.FC<SettingsProps> = ({ user, currentBg, onUpdateBg 
     let finalUrl = urlInput.trim();
     if (!finalUrl) return;
 
-    // Jika user ngetik nama file (tanpa http), otomatis arahkan ke folder background Anda
-    // Jika tidak ada ekstensi, default ke .webp
-    if (!finalUrl.startsWith('http')) {
+    // Jika user mengetik nama file lokal (tanpa http dan tanpa ./background/), arahkan ke folder ./background/ di VPS
+    if (!finalUrl.startsWith('http') && !finalUrl.startsWith('./') && !finalUrl.startsWith('/')) {
       if (!finalUrl.includes('.')) {
-        finalUrl = `https://flowsalon.id/background/${finalUrl}.webp`;
+        finalUrl = `./background/${finalUrl}.webp`;
       } else {
-        finalUrl = `https://flowsalon.id/background/${finalUrl}`;
+        finalUrl = `./background/${finalUrl}`;
       }
     }
 
     onUpdateBg(finalUrl);
-    alert("Wallpaper berhasil dicoba! Cek Beranda.");
+    alert("Wallpaper berhasil disimpan! Cek Beranda.");
   };
 
   const allBackgrounds = presets;

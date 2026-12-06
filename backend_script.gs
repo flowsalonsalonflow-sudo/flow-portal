@@ -1563,7 +1563,12 @@ function updateAbsen(p) {
   const ss = getSS();
   if(!ss) return response({status:"error", message:"Spreadsheet not accessible"});
   
-  const date = new Date(p.waktu);
+  const targetDateStr = toKlutoDateKeyBackend(p.tanggal || p.waktu);
+  let date = targetDateStr ? new Date(targetDateStr + "T12:00:00+07:00") : new Date(p.waktu);
+  if (isNaN(date.getTime())) {
+    date = new Date();
+  }
+
   const year = date.getFullYear();
   const month = date.getMonth() + 1;
   let q = "Q1";
@@ -1574,64 +1579,79 @@ function updateAbsen(p) {
   if (!sh) return response({status:"error", message:"Sheet not found: " + sheetName});
 
   const rows = sh.getDataRange().getValues();
+  const displayRows = sh.getDataRange().getDisplayValues();
   const headers = rows[0].map(h => h.toString().toLowerCase().trim());
-  const nameIdx = headers.indexOf("nama"), waktuIdx = headers.indexOf("waktu"), jenisIdx = headers.indexOf("jenis");
+  const nameIdx = headers.indexOf("nama"), emailIdx = headers.indexOf("email"), waktuIdx = headers.indexOf("waktu"), jenisIdx = headers.indexOf("jenis");
+  const locStatusIdx = headers.indexOf("status_lokasi");
 
   if (waktuIdx === -1 || nameIdx === -1 || jenisIdx === -1) return response({status:"error", message:"Header kolom tidak valid"});
 
-  const targetDateStr = date.toLocaleDateString('en-CA'); 
   const targetName = (p.nama || "").toString().toLowerCase().trim();
+  const targetEmail = (p.email || "").toString().toLowerCase().trim();
   const targetJenis = (p.jenis || "").toString().toLowerCase().trim();
+  const [hStr, mStr] = String(p.newTime || "09:00").split(':');
+  const hh = String(parseInt(hStr || "9", 10)).padStart(2, '0');
+  const mm = String(parseInt(mStr || "0", 10)).padStart(2, '0');
 
   let found = false;
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i];
-    let cellWaktu = row[waktuIdx];
-    if (!(cellWaktu instanceof Date)) continue;
-    
+    const dispRow = displayRows[i] || [];
+    const cellWaktu = row[waktuIdx];
+    const dispWaktu = dispRow[waktuIdx] || cellWaktu;
+    if (!cellWaktu && !dispWaktu) continue;
+
+    let rowDateStr = "";
+    if (cellWaktu instanceof Date && !isNaN(cellWaktu.getTime())) {
+      rowDateStr = Utilities.formatDate(cellWaktu, "Asia/Jakarta", "yyyy-MM-dd");
+    } else {
+      rowDateStr = toKlutoDateKeyBackend(dispWaktu || cellWaktu);
+    }
+
     const rowName = (row[nameIdx] || "").toString().toLowerCase().trim();
+    const rowEmail = emailIdx !== -1 ? (row[emailIdx] || "").toString().toLowerCase().trim() : "";
     const rowJenis = (row[jenisIdx] || "").toString().toLowerCase().trim();
-    
-    if (rowName === targetName && 
-        cellWaktu.toLocaleDateString('en-CA') === targetDateStr && 
-        rowJenis === targetJenis) {
-      
+    const samePerson =
+      (targetEmail && rowEmail && rowEmail === targetEmail) ||
+      (targetName && rowName && (rowName === targetName || isEmployeeNameMatch(rowName, targetName)));
+
+    if (samePerson && rowDateStr === targetDateStr && rowJenis === targetJenis) {
       const activeCell = sh.getRange(i + 1, waktuIdx + 1);
-      const newDateTime = new Date(cellWaktu);
-      const [h, m] = p.newTime.split(':');
-      newDateTime.setHours(parseInt(h), parseInt(m), 0);
-      
+      const newDateTime = new Date(`${rowDateStr}T${hh}:${mm}:00+07:00`);
       activeCell.setValue(newDateTime);
-      const locStatusIdx = headers.indexOf("status_lokasi");
-      if (p.statusLokasi && locStatusIdx !== -1) {
-        sh.getRange(i + 1, locStatusIdx + 1).setValue(p.statusLokasi);
+
+      if (locStatusIdx !== -1) {
+        const curStatusLok = String(row[locStatusIdx] || "");
+        if (p.statusLokasi) {
+          sh.getRange(i + 1, locStatusIdx + 1).setValue(p.statusLokasi);
+        } else if (curStatusLok.toLowerCase().includes("pending lupa absen masuk")) {
+          sh.getRange(i + 1, locStatusIdx + 1).setValue("Admin Edit");
+        }
       }
       found = true;
-      break;
+      // Jangan break agar jika ada baris duplikat Pending Lupa Absen Masuk di hari yang sama ikut terupdate bersih
     }
   }
 
   if (!found) {
-    // If not found, create new row
-    const [h, m] = p.newTime.split(':');
-    date.setHours(parseInt(h), parseInt(m), 0);
+    // If not found, create new row in WIB (+07:00)
+    const finalDateStr = targetDateStr || Utilities.formatDate(date, "Asia/Jakarta", "yyyy-MM-dd");
+    const newDateTime = new Date(`${finalDateStr}T${hh}:${mm}:00+07:00`);
     
-    // Look up employee info to get more data if needed
     const employeeData = getSheetData("Karyawan");
     const emp = employeeData.find(e => (e.nama || "").toLowerCase().trim() === targetName);
-    const targetEmail = emp ? emp.email : (p.email || "");
+    const resolvedEmail = emp ? emp.email : (p.email || "");
 
-    const emailIdx = headers.indexOf("email"), shiftIdx = headers.indexOf("shift"), cabangIdx = headers.indexOf("cabang");
-    const locStatusIdx = headers.indexOf("status_lokasi"), photoIdx = headers.indexOf("link_foto_drive");
+    const shiftIdx = headers.indexOf("shift"), cabangIdx = headers.indexOf("cabang"), photoIdx = headers.indexOf("link_foto_drive");
 
     const newRow = new Array(headers.length).fill("");
-    newRow[waktuIdx] = date;
+    newRow[waktuIdx] = newDateTime;
     newRow[nameIdx] = p.nama;
-    if (emailIdx !== -1) newRow[emailIdx] = targetEmail;
+    if (emailIdx !== -1) newRow[emailIdx] = resolvedEmail;
     if (jenisIdx !== -1) newRow[jenisIdx] = p.jenis;
     if (shiftIdx !== -1) newRow[shiftIdx] = (p.jenis === "Masuk" ? "Full" : ""); 
     if (cabangIdx !== -1) newRow[cabangIdx] = p.cabang || "FLOW Salon";
-    if (locStatusIdx !== -1) newRow[locStatusIdx] = "Admin Edit";
+    if (locStatusIdx !== -1) newRow[locStatusIdx] = p.statusLokasi || "Admin Edit";
     if (photoIdx !== -1) newRow[photoIdx] = "Manual";
 
     sh.appendRow(newRow);
@@ -1851,40 +1871,56 @@ function submitKasbon(p) {
   const headers = rows[0].map(h => h.toString().toLowerCase().trim().replace(/\s+/g, '_'));
   
   const idxWaktu = headers.findIndex(h => h.includes("tanggal") || h.includes("waktu") || h.includes("date"));
-  const idxEmail = headers.findIndex(h => h.includes("email") || h.includes("user"));
-  const idxNama = headers.findIndex(h => h.includes("nama") || h.includes("karyawan"));
+  let idxEmail = headers.findIndex(h => h.includes("email") || h.includes("user"));
+  const idxNama = headers.findIndex(h => h.includes("nama") || h.includes("karyawan") || h.includes("pegawai"));
   const idxItem = headers.findIndex(h => h.includes("item") || h.includes("keterangan") || h.includes("uraian") || h.includes("deskripsi"));
   const idxNominal = headers.findIndex(h => h.includes("nominal") || h.includes("jumlah") || h.includes("kasbon") || h.includes("total"));
 
-  if(idxWaktu === -1 || idxEmail === -1 || idxNominal === -1) {
-    return response({status:"error", message:"Header sheet Kasbon tidak lengkap (Perlu: Tanggal, Email, Nominal)"});
+  if (idxWaktu === -1 || idxNominal === -1) {
+    return response({status:"error", message:"Header sheet Kasbon tidak lengkap (Perlu minimal: Tanggal & Nominal)"});
   }
 
-  const pWaktu = new Date(p.tanggal || p.waktu || new Date());
-  const pEmail = (p.email || "").toLowerCase().trim();
-  const pNama = p.nama || "";
-  const pItem = p.item || p.keterangan || "";
+  const pDateStr = toKlutoDateKeyBackend(p.tanggal || p.waktu || new Date());
+  const pWaktu = pDateStr ? new Date(pDateStr + "T12:00:00+07:00") : new Date(p.tanggal || p.waktu || new Date());
+  const pEmail = (p.email || "").toString().toLowerCase().trim();
+  const pNama = (p.nama || "").toString().trim();
+  const pNamaLow = pNama.toLowerCase();
+  const pItem = (p.item || p.keterangan || "").toString().trim();
   const pNominal = cleanNumBackend(p.nominal);
+
+  // Jika sheet Kasbon belum punya kolom Email (hanya Tanggal, Nama, Nominal, Keterangan),
+  // otomatis tambahkan header "Email" di kolom berikutnya agar kasbon baru punya Email + Nama,
+  // sementara kasbon lama tetap 100% terbaca lewat kolom Nama.
+  if (idxEmail === -1 && pEmail) {
+    idxEmail = headers.length;
+    headers.push("email");
+    sh.getRange(1, idxEmail + 1).setValue("Email").setFontWeight("bold");
+  }
 
   if (p.isEdit && p.oldData) {
      const old = p.oldData;
-     const oldWaktuDate = new Date(old.tanggal);
-     const oldWaktuStr = !isNaN(oldWaktuDate.getTime()) ? oldWaktuDate.toLocaleDateString('en-CA') : "";
+     const oldWaktuStr = toKlutoDateKeyBackend(old.tanggal);
      const oldNominal = cleanNumBackend(old.nominal);
-     const oldItem = (old.item || "").toLowerCase().trim();
+     const oldItem = (old.item || old.keterangan || "").toString().toLowerCase().trim();
 
      for (let i = 1; i < rows.length; i++) {
         const row = rows[i];
-        const rowWaktu = (row[idxWaktu] instanceof Date) ? row[idxWaktu].toLocaleDateString('en-CA') : "";
-        const rowEmail = (row[idxEmail] || "").toString().toLowerCase().trim();
+        const rowWaktu = toKlutoDateKeyBackend(row[idxWaktu]);
+        const rowEmail = idxEmail !== -1 && idxEmail < row.length ? (row[idxEmail] || "").toString().toLowerCase().trim() : "";
+        const rowNama = idxNama !== -1 ? (row[idxNama] || "").toString().toLowerCase().trim() : "";
         const rowItem = (idxItem !== -1 ? row[idxItem] : "").toString().toLowerCase().trim();
         const rowNominal = cleanNumBackend(row[idxNominal]);
 
-        if (rowEmail === pEmail && (rowWaktu === oldWaktuStr || oldWaktuStr === "") && Math.abs(rowNominal - oldNominal) < 1 && rowItem === oldItem) {
+        const matchUser =
+          (pEmail && rowEmail && rowEmail === pEmail) ||
+          (pNamaLow && rowNama && (rowNama === pNamaLow || isEmployeeNameMatch(rowNama, pNamaLow)));
+
+        if (matchUser && (!oldWaktuStr || rowWaktu === oldWaktuStr) && Math.abs(rowNominal - oldNominal) < 1 && (!oldItem || rowItem === oldItem)) {
            sh.getRange(i + 1, idxWaktu + 1).setValue(pWaktu);
-           if(idxItem !== -1) sh.getRange(i + 1, idxItem + 1).setValue(pItem);
+           if (idxItem !== -1) sh.getRange(i + 1, idxItem + 1).setValue(pItem);
            sh.getRange(i + 1, idxNominal + 1).setValue(pNominal);
-           if(idxNama !== -1 && pNama) sh.getRange(i + 1, idxNama + 1).setValue(pNama);
+           if (idxNama !== -1 && pNama) sh.getRange(i + 1, idxNama + 1).setValue(pNama);
+           if (idxEmail !== -1 && pEmail) sh.getRange(i + 1, idxEmail + 1).setValue(pEmail);
            return response({status:"sukses", message:"Kasbon berhasil diperbaharui"});
         }
      }
@@ -1892,9 +1928,9 @@ function submitKasbon(p) {
 
   const newRowData = new Array(headers.length).fill("");
   newRowData[idxWaktu] = pWaktu;
-  newRowData[idxEmail] = pEmail;
-  if(idxNama !== -1) newRowData[idxNama] = pNama;
-  if(idxItem !== -1) newRowData[idxItem] = pItem;
+  if (idxEmail !== -1 && pEmail) newRowData[idxEmail] = pEmail;
+  if (idxNama !== -1 && pNama) newRowData[idxNama] = pNama;
+  if (idxItem !== -1) newRowData[idxItem] = pItem;
   newRowData[idxNominal] = pNominal;
 
   sh.appendRow(newRowData);
@@ -1912,23 +1948,29 @@ function deleteKasbon(p) {
   const headers = rows[0].map(h => h.toString().toLowerCase().trim().replace(/\s+/g, '_'));
   const idxWaktu = headers.findIndex(h => h.includes("tanggal") || h.includes("waktu") || h.includes("date"));
   const idxEmail = headers.findIndex(h => h.includes("email") || h.includes("user"));
+  const idxNama = headers.findIndex(h => h.includes("nama") || h.includes("karyawan") || h.includes("pegawai"));
   const idxItem = headers.findIndex(h => h.includes("item") || h.includes("keterangan") || h.includes("uraian") || h.includes("deskripsi"));
   const idxNominal = headers.findIndex(h => h.includes("nominal") || h.includes("jumlah") || h.includes("kasbon") || h.includes("total"));
 
-  const pEmail = (p.email || "").toLowerCase().trim();
-  const targetDate = new Date(p.tanggal);
-  const pWaktuStr = !isNaN(targetDate.getTime()) ? targetDate.toLocaleDateString('en-CA') : "";
+  const pEmail = (p.email || "").toString().toLowerCase().trim();
+  const pNamaLow = (p.nama || "").toString().toLowerCase().trim();
+  const pWaktuStr = toKlutoDateKeyBackend(p.tanggal);
   const pNominal = cleanNumBackend(p.nominal);
-  const pItem = (p.item || "").toLowerCase().trim();
+  const pItem = (p.item || p.keterangan || "").toString().toLowerCase().trim();
 
   for (let i = rows.length - 1; i >= 1; i--) {
      const row = rows[i];
-     const rowWaktu = (row[idxWaktu] instanceof Date) ? row[idxWaktu].toLocaleDateString('en-CA') : "";
-     const rowEmail = (row[idxEmail] || "").toString().toLowerCase().trim();
+     const rowWaktu = idxWaktu !== -1 ? toKlutoDateKeyBackend(row[idxWaktu]) : "";
+     const rowEmail = idxEmail !== -1 ? (row[idxEmail] || "").toString().toLowerCase().trim() : "";
+     const rowNama = idxNama !== -1 ? (row[idxNama] || "").toString().toLowerCase().trim() : "";
      const rowItem = (idxItem !== -1 ? row[idxItem] : "").toString().toLowerCase().trim();
-     const rowNominal = cleanNumBackend(row[idxNominal]);
+     const rowNominal = idxNominal !== -1 ? cleanNumBackend(row[idxNominal]) : 0;
 
-     if (rowEmail === pEmail && (rowWaktu === pWaktuStr || pWaktuStr === "") && Math.abs(rowNominal - pNominal) < 1 && rowItem === pItem) {
+     const matchUser =
+       (pEmail && rowEmail && rowEmail === pEmail) ||
+       (pNamaLow && rowNama && (rowNama === pNamaLow || isEmployeeNameMatch(rowNama, pNamaLow)));
+
+     if (matchUser && (!pWaktuStr || rowWaktu === pWaktuStr) && Math.abs(rowNominal - pNominal) < 1 && (!pItem || rowItem === pItem)) {
         sh.deleteRow(i + 1);
         return response({status:"sukses", message:"Kasbon berhasil dihapus"});
      }

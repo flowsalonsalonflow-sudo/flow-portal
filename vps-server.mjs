@@ -62,7 +62,8 @@ let dbCache = {
   initialDataByEmail: {},
   historyByEmail: {},
   salaryCache: {},
-  localAbsensiQueue: []
+  localAbsensiQueue: [],
+  absenOverrides: {}
 };
 
 if (fs.existsSync(DB_FILE)) {
@@ -299,21 +300,66 @@ function slimAllHistoryPayload(raw) {
       }))
     : [];
 
+  const extractDateKeyJkt = (val) => {
+    if (!val) return '';
+    const s = String(val).trim();
+    const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoM) return `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Jakarta',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(d);
+    }
+    return s.split(/[ ,T]+/)[0];
+  };
+
+  const overrides = dbCache && dbCache.absenOverrides ? dbCache.absenOverrides : {};
+
   const slimHistory = [];
   for (let i = 0; i < raw.history.length; i++) {
     const h = raw.history[i];
-    const w = String(h.waktu || h.Waktu || h.timestamp || h._colA || '');
+    let w = String(h.waktu || h.Waktu || h.timestamp || h._colA || '');
     // Simpan riwayat 2025 & 2026+ agar kalkulasi HR Hub tetap 100% akurat tanpa membawa puluhan ribu baris 2022-2024
     if (w && (w.includes('2022') || w.includes('2023') || w.includes('2024'))) continue;
-    const stLok = String(h.status_lokasi || h.Status_Lokasi || h.Status || h.status || '');
+    const rowNama = String(h.nama || h.Nama || '').trim();
+    const rowEmail = String(h.email || h.Email || '').trim();
+    const rowJenis = String(h.jenis || h.Jenis || '').trim();
+    let stLok = String(h.status_lokasi || h.Status_Lokasi || h.Status || h.status || '');
+    let rowCabang = h.cabang || h.Cabang || '';
+
+    const dKey = extractDateKeyJkt(w);
+    const jLow = rowJenis.toLowerCase();
+    const eLow = rowEmail.toLowerCase();
+    const nLow = rowNama.toLowerCase();
+
+    const ov =
+      (eLow && overrides[`${eLow}__${dKey}__${jLow}`]) ||
+      (nLow && overrides[`${nLow}__${dKey}__${jLow}`]);
+
+    if (ov) {
+      if (ov.newTime && dKey) {
+        w = `${dKey}T${ov.newTime}:00`;
+      }
+      if (ov.statusLokasi) {
+        stLok = ov.statusLokasi;
+      }
+      if (ov.cabang) {
+        rowCabang = ov.cabang;
+      }
+    }
+
     const hasLupaTag = stLok.toLowerCase().includes('lupa absen');
     slimHistory.push({
       waktu: w,
-      nama: h.nama || h.Nama || '',
-      email: h.email || h.Email || '',
-      jenis: h.jenis || h.Jenis || '',
+      nama: rowNama,
+      email: rowEmail,
+      jenis: rowJenis,
       shift: h.shift || h.Shift || '',
-      cabang: h.cabang || h.Cabang || '',
+      cabang: rowCabang,
       ...(hasLupaTag ? { status_lokasi: stLok } : {})
     });
   }
@@ -1035,9 +1081,54 @@ const server = http.createServer(async (req, res) => {
           ].includes(postType)
         ) {
           if (postType === 'update_absen') {
+            if (!dbCache.absenOverrides || typeof dbCache.absenOverrides !== 'object') {
+              dbCache.absenOverrides = {};
+            }
+            const rawDate = String(payload.tanggal || payload.waktu || '').trim();
+            let dateKey = '';
+            const isoM = rawDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+            if (isoM) {
+              dateKey = `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
+            } else {
+              const d = new Date(rawDate);
+              if (!isNaN(d.getTime())) {
+                dateKey = new Intl.DateTimeFormat('en-CA', {
+                  timeZone: 'Asia/Jakarta',
+                  year: 'numeric',
+                  month: '2-digit',
+                  day: '2-digit'
+                }).format(d);
+              }
+            }
+
+            const nLow = String(payload.nama || '').toLowerCase().trim();
+            const eLow = String(payload.email || '').toLowerCase().trim();
+            const jLow = String(payload.jenis || 'Masuk').toLowerCase().trim();
+
+            if (dateKey && (nLow || eLow)) {
+              const overrideEntry = {
+                tanggal: dateKey,
+                nama: payload.nama || '',
+                email: payload.email || '',
+                jenis: payload.jenis || 'Masuk',
+                newTime: payload.newTime || '',
+                cabang: payload.cabang || '',
+                statusLokasi: payload.statusLokasi || '',
+                updatedAt: new Date().toISOString()
+              };
+              if (nLow) dbCache.absenOverrides[`${nLow}__${dateKey}__${jLow}`] = overrideEntry;
+              if (eLow) dbCache.absenOverrides[`${eLow}__${dateKey}__${jLow}`] = overrideEntry;
+              payload.tanggal = dateKey;
+            }
+
+            // Terapkan override langsung ke cache get_all_history di RAM VPS tanpa menghapus cache
+            for (const k of Object.keys(dbCache.salaryCache || {})) {
+              if (k.startsWith('get_all_history') && dbCache.salaryCache[k]) {
+                dbCache.salaryCache[k] = slimAllHistoryPayload(dbCache.salaryCache[k]);
+              }
+            }
             dbCache.historyByEmail = {};
           }
-          dbCache.salaryCache = {};
           saveDb();
         }
 
@@ -1048,6 +1139,26 @@ const server = http.createServer(async (req, res) => {
           body: JSON.stringify(payload)
         });
         const data = await upstream.json();
+
+        // Segarkan cache VPS di latar belakang setelah perubahan tersimpan ke Google Sheets
+        // tanpa menghapus cache lama terlebih dahulu agar HR Hub selalu terbuka instan (< 0.05 detik)
+        if (
+          [
+            'deduplicate_pos_kluto',
+            'submit_kasbon',
+            'delete_kasbon',
+            'submit_transfer',
+            'delete_transfer',
+            'submit_izin',
+            'delete_izin',
+            'submit_komisi_tambahan',
+            'delete_komisi_tambahan',
+            'update_absen'
+          ].includes(postType)
+        ) {
+          prewarmVpsCaches().catch(() => {});
+        }
+
         return sendJson(res, 200, data, req);
       }
     } catch (err) {

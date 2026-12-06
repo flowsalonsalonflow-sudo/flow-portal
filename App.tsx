@@ -87,7 +87,29 @@ const App: React.FC = () => {
   const [showMateri, setShowMateri] = useState(false);
   const [isFocusMode, setIsFocusMode] = useState(false);
   const [dynamicData, setDynamicData] = useState<any>(null);
-  const [bgUrl, setBgUrl] = useState('https://flowsalon.id/background/boat-1.jpg');
+  const normalizeVpsBgUrl = (rawUrl?: string | null) => {
+    const fallback = './background/boat-1.jpg';
+    if (!rawUrl || typeof rawUrl !== 'string') return fallback;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return fallback;
+    // Otomatis arahkan link lama dari hosting flowsalon.id/background/... ke folder lokal VPS ./background/...
+    const oldHostMatch = trimmed.match(/^https?:\/\/(?:www\.)?flowsalon\.id\/background\/([^/?#]+)$/i);
+    if (oldHostMatch) {
+      return `./background/${oldHostMatch[1]}`;
+    }
+    return trimmed;
+  };
+
+  const [bgUrl, setBgUrlState] = useState<string>(() => {
+    const savedBg = safeGetItem('flow_bg_url');
+    return normalizeVpsBgUrl(savedBg);
+  });
+
+  const setBgUrl = (nextUrl: string) => {
+    const normalized = normalizeVpsBgUrl(nextUrl);
+    setBgUrlState(normalized);
+    safeSetItem('flow_bg_url', normalized);
+  };
   const [materiOfTheDay, setMateriOfTheDay] = useState<any>(null);
   const [isInitialLoading, setIsInitialLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);

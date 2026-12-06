@@ -403,7 +403,7 @@ export const Company: React.FC<CompanyProps> = ({ onRegisterBack }) => {
           >
             {/* HEADER PAGE */}
             <header className="pt-4 text-center flex flex-col items-center justify-center">
-              <img src="https://flowsalon.id/absenku/logo.png" className="h-9 filter brightness-200 mb-3" alt="Flow Salon Logo" />
+              <img src="./icons/logo.png" className="h-9 filter brightness-200 mb-3" alt="Flow Salon Logo" />
               <h2 className="text-2xl sm:text-3xl text-white font-medium tracking-tight">
                 Company Profile
               </h2>

@@ -20,7 +20,7 @@ export const Layout: React.FC<LayoutProps> = ({ children, activePage, user, onNa
       {/* SIDEBAR - Desktop */}
       {!isFocusMode && (
         <aside className="hidden md:flex flex-col fixed left-0 top-0 bottom-0 w-64 glass-card border-none rounded-none bg-black/60 pt-safe z-50">
-          <div className="p-8"><img src="https://flowsalon.id/absenku/logo.png" className="h-10 mx-auto filter brightness-200" /></div>
+          <div className="p-8"><img src="./icons/logo.png" className="h-10 mx-auto filter brightness-200" /></div>
           <nav className="flex-1 px-4 space-y-1">
             <NavItem active={activePage === Page.Dashboard} onClick={() => onNavigate(Page.Dashboard)} icon={<HomeIcon />} label="Beranda" />
             <NavItem active={activePage === Page.Company} onClick={() => onNavigate(Page.Company)} icon={<BriefcaseIcon />} label="Company" />

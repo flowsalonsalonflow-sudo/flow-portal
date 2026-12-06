@@ -197,7 +197,7 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
 
   return (
     <div className="min-h-screen relative flex flex-col items-center justify-start px-6 pt-12 pb-24 bg-transparent overflow-y-auto">
-      <div className="fixed-bg" style={{ backgroundImage: `url('https://flowsalon.id/background/boat-1.jpg')` }} />
+      <div className="fixed-bg" style={{ backgroundImage: `url('./background/boat-1.jpg')` }} />
       
       <div className="w-full max-w-md text-center space-y-10 relative z-10">
         <header className="space-y-4 flex flex-col items-center mb-6">

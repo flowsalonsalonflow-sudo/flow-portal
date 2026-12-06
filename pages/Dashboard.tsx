@@ -66,26 +66,38 @@ export const Dashboard: React.FC<DashboardProps> = ({
   };
 
   const getBgCandidates = (customBg?: string) => {
-    const isDefaultBoat = !customBg || customBg.includes('boat-1.jpg');
-    const remoteBg = customBg || 'https://flowsalon.id/background/boat-1.jpg';
-    const localPaths = ['./quote-bg.jpg', '/absen/quote-bg.jpg', '/quote-bg.jpg'];
-    const proxyPaths = [
-      `./api/proxy-image?url=${encodeURIComponent(remoteBg)}`,
-      `/absen/api/proxy-image?url=${encodeURIComponent(remoteBg)}`,
-      `/api/proxy-image?url=${encodeURIComponent(remoteBg)}`
+    const raw = (customBg || './background/boat-1.jpg').trim();
+    const fileMatch = raw.match(/\/background\/([^/?#]+)$/i);
+    if (fileMatch) {
+      const fileName = fileMatch[1];
+      return [
+        `./background/${fileName}`,
+        `/absen/background/${fileName}`,
+        `/background/${fileName}`,
+        './quote-bg.jpg',
+        '/absen/quote-bg.jpg'
+      ];
+    }
+    if (raw.startsWith('./') || raw.startsWith('/')) {
+      return [raw, './background/boat-1.jpg', './quote-bg.jpg'];
+    }
+    return [
+      `./api/proxy-image?url=${encodeURIComponent(raw)}`,
+      `/absen/api/proxy-image?url=${encodeURIComponent(raw)}`,
+      `/api/proxy-image?url=${encodeURIComponent(raw)}`,
+      './background/boat-1.jpg',
+      './quote-bg.jpg'
     ];
-    return isDefaultBoat ? [...localPaths, ...proxyPaths] : [...proxyPaths, ...localPaths];
   };
 
   const getLogoCandidates = () => {
-    const remoteLogo = 'https://flowsalon.id/absenku/logo.png';
     return [
+      './icons/logo.png',
+      '/absen/icons/logo.png',
+      '/icons/logo.png',
       './quote-logo.png',
       '/absen/quote-logo.png',
-      '/quote-logo.png',
-      `./api/proxy-image?url=${encodeURIComponent(remoteLogo)}`,
-      `/absen/api/proxy-image?url=${encodeURIComponent(remoteLogo)}`,
-      `/api/proxy-image?url=${encodeURIComponent(remoteLogo)}`
+      '/quote-logo.png'
     ];
   };
 
@@ -474,64 +486,46 @@ export const Dashboard: React.FC<DashboardProps> = ({
     {
       label: 'Company',
       page: Page.Company,
-      image: 'https://flowsalon.id/absenku/company.png'
+      image: './icons/company.png'
     },
     {
-      label:
-        'Absen',
-      page:
-        Page.Attendance,
-      image:
-        'https://flowsalon.id/absenku/absen.png'
+      label: 'Absen',
+      page: Page.Attendance,
+      image: './icons/absen.png'
     },
     {
-      label:
-        'Gaji',
-      page:
-        Page.Salary,
-      image:
-        'https://flowsalon.id/absenku/gaji.png'
+      label: 'Gaji',
+      page: Page.Salary,
+      image: './icons/gaji.png'
     },
     {
-      label:
-        'Tugas',
-      page:
-        Page.Checklist,
-      image:
-        'https://flowsalon.id/absenku/tugas.png'
+      label: 'Tugas',
+      page: Page.Checklist,
+      image: './icons/tugas.png'
     },
     {
-      label:
-        'SOP',
-      page:
-        Page.Knowledge,
-      image:
-        'https://flowsalon.id/absenku/sop.png'
+      label: 'SOP',
+      page: Page.Knowledge,
+      image: './icons/sop.png'
     },
     {
-      label:
-        'Tips',
-      page:
-        Page.Tips,
-      image:
-        'https://flowsalon.id/absenku/tips.png'
+      label: 'Tips',
+      page: Page.Tips,
+      image: './icons/tips.png'
     },
     ...(canAccessHRHub(user)
       ? [
           {
             label: 'HR Hub',
             page: Page.HRHub,
-            image: 'https://flowsalon.id/absenku/gaji.png'
+            image: './icons/gaji.png'
           }
         ]
       : []),
     {
-      label:
-        'Setting',
-      page:
-        Page.Settings,
-      image:
-        'https://flowsalon.id/absenku/setting.png'
+      label: 'Setting',
+      page: Page.Settings,
+      image: './icons/setting.png'
     }
   ];
 

@@ -297,6 +297,16 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       const parsed = saved ? JSON.parse(saved) : [];
       if (Array.isArray(parsed) && parsed.length > 0) {
         hrHubMemoryCache.salaryDetails = parsed;
+        parsed.forEach((item: any) => {
+          const m = item.sourceMonth || item.periode;
+          if (m) {
+            const key = `${m}_0`;
+            if (!hrHubMemoryCache.salaryMonthCache[key]) {
+              hrHubMemoryCache.salaryMonthCache[key] = [];
+            }
+            hrHubMemoryCache.salaryMonthCache[key].push({ ...item, sourceMonth: m });
+          }
+        });
       }
       return parsed;
     } catch (e) { return []; }
@@ -400,10 +410,6 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
   const [klutoActionFeedback, setKlutoActionFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   const forceRefreshAllSalaryAndHistory = () => {
-    salaryMonthCacheRef.current = {};
-    try {
-      localStorage.removeItem('glow_salary_details_cache');
-    } catch (_) {}
     setLastFetchTime(0);
     setRefreshKey((prev) => prev + 1);
   };
@@ -550,19 +556,74 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       alert("Harap isi semua data kasbon.");
       return;
     }
+    const cleanNominal = Number(String(kasbonDialog.data.nominal).replace(/[^\d]/g, '')) || 0;
 
     try {
       setIsSubmittingKasbon(true);
       const res = await api.submitKasbon({
         ...kasbonDialog.data,
+        nominal: cleanNominal,
         isEdit: kasbonDialog.isEdit
       });
 
-      if (res.status === 'sukses') {
+      if (res && res.status === 'sukses') {
+        const targetEmailLow = (kasbonDialog.data.email || selectedSalaryStat?.email || '').toLowerCase().trim();
+        const targetNamaLow = (kasbonDialog.data.nama || selectedSalaryStat?.nama || '').toLowerCase().trim();
+
+        const applyKasbonUpdateToList = (oldListRaw: any[]) => {
+          const oldList = Array.isArray(oldListRaw) ? [...oldListRaw] : [];
+          if (kasbonDialog.isEdit && kasbonDialog.data.oldData) {
+            const od = kasbonDialog.data.oldData;
+            return oldList.map((it: any) =>
+              it === od || (it.item === od.item && Number(it.nominal) === Number(od.nominal) && it.tanggal === od.tanggal)
+                ? { item: kasbonDialog.data.item, nominal: cleanNominal, tanggal: kasbonDialog.data.tanggal }
+                : it
+            );
+          }
+          return [
+            ...oldList,
+            { item: kasbonDialog.data.item, nominal: cleanNominal, tanggal: kasbonDialog.data.tanggal }
+          ];
+        };
+
+        setSelectedSalaryStat((prev: any) => {
+          if (!prev) return prev;
+          const nextList = applyKasbonUpdateToList(prev.kasbon_list);
+          const newTotalKasbon = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
+          const diff = newTotalKasbon - (Number(prev.total_kasbon) || 0);
+          return {
+            ...prev,
+            kasbon_list: nextList,
+            total_kasbon: newTotalKasbon,
+            sisa_gaji: (Number(prev.sisa_gaji) || 0) - diff
+          };
+        });
+
+        setSalaryDetails((prev) => {
+          const next = prev.map((s: any) => {
+            const sEmail = (s.email || s.Email || '').toLowerCase().trim();
+            const sNama = (s.nama || s.Nama || '').toLowerCase().trim();
+            const isSameUser = (targetEmailLow && sEmail === targetEmailLow) || (targetNamaLow && sNama === targetNamaLow);
+            if (!isSameUser) return s;
+            const nextList = applyKasbonUpdateToList(s.kasbon_list);
+            const newTotalKasbon = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
+            const diff = newTotalKasbon - (Number(s.total_kasbon) || 0);
+            return {
+              ...s,
+              kasbon_list: nextList,
+              total_kasbon: newTotalKasbon,
+              sisa_gaji: (Number(s.sisa_gaji) || 0) - diff
+            };
+          });
+          hrHubMemoryCache.salaryDetails = next;
+          safeSetItem('glow_salary_details_cache', JSON.stringify(next));
+          return next;
+        });
+
         setKasbonDialog(prev => ({ ...prev, show: false }));
-        setRefreshKey(prev => prev + 1); // Refresh data
+        forceRefreshAllSalaryAndHistory();
       } else {
-        alert(res.message || "Gagal menyimpan kasbon");
+        alert(res?.message || "Gagal menyimpan kasbon");
       }
     } catch (err: any) {
       alert("Terjadi kesalahan: " + err.message);
@@ -576,17 +637,63 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
     try {
       setIsSyncing(true);
+      const targetEmail = selectedSalaryStat?.email || '';
+      const targetNama = selectedSalaryStat?.nama || '';
       const res = await api.deleteKasbon({
-        email: selectedSalaryStat?.email || '',
+        email: targetEmail,
+        nama: targetNama,
         tanggal: kasbonItem.tanggal,
         item: kasbonItem.item,
         nominal: kasbonItem.nominal
       });
 
-      if (res.status === 'sukses') {
-        setRefreshKey(prev => prev + 1);
+      if (res && res.status === 'sukses') {
+        const targetEmailLow = targetEmail.toLowerCase().trim();
+        const targetNamaLow = targetNama.toLowerCase().trim();
+
+        setSelectedSalaryStat((prev: any) => {
+          if (!prev) return prev;
+          const oldList = Array.isArray(prev.kasbon_list) ? prev.kasbon_list : [];
+          const nextList = oldList.filter(
+            (it: any) => !(it.item === kasbonItem.item && Number(it.nominal) === Number(kasbonItem.nominal) && it.tanggal === kasbonItem.tanggal)
+          );
+          const newTotalKasbon = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
+          const diff = newTotalKasbon - (Number(prev.total_kasbon) || 0);
+          return {
+            ...prev,
+            kasbon_list: nextList,
+            total_kasbon: newTotalKasbon,
+            sisa_gaji: (Number(prev.sisa_gaji) || 0) - diff
+          };
+        });
+
+        setSalaryDetails((prev) => {
+          const next = prev.map((s: any) => {
+            const sEmail = (s.email || s.Email || '').toLowerCase().trim();
+            const sNama = (s.nama || s.Nama || '').toLowerCase().trim();
+            const isSameUser = (targetEmailLow && sEmail === targetEmailLow) || (targetNamaLow && sNama === targetNamaLow);
+            if (!isSameUser) return s;
+            const oldList = Array.isArray(s.kasbon_list) ? s.kasbon_list : [];
+            const nextList = oldList.filter(
+              (it: any) => !(it.item === kasbonItem.item && Number(it.nominal) === Number(kasbonItem.nominal) && it.tanggal === kasbonItem.tanggal)
+            );
+            const newTotalKasbon = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
+            const diff = newTotalKasbon - (Number(s.total_kasbon) || 0);
+            return {
+              ...s,
+              kasbon_list: nextList,
+              total_kasbon: newTotalKasbon,
+              sisa_gaji: (Number(s.sisa_gaji) || 0) - diff
+            };
+          });
+          hrHubMemoryCache.salaryDetails = next;
+          safeSetItem('glow_salary_details_cache', JSON.stringify(next));
+          return next;
+        });
+
+        forceRefreshAllSalaryAndHistory();
       } else {
-        alert(res.message || "Gagal menghapus kasbon");
+        alert(res?.message || "Gagal menghapus kasbon");
       }
     } catch (err: any) {
       alert("Terjadi kesalahan: " + err.message);
@@ -1193,6 +1300,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           });
 
           // Normalisasi History
+          const resolvedLupaMap = getLocalResolvedLupaMap();
           const normalizedAtt = rawHistory.map((att: any) => {
             const timeVal = att.Waktu || att.waktu || att.timestamp || '';
             const jenisVal = att.Jenis || att.jenis || '';
@@ -1213,12 +1321,27 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             // Final check and robust parsing for dateStr to ensure it becomes YYYY-MM-DD
             dateStr = parseSheetDate(dateStr);
 
+            const namaTrim = (att.Nama || att.nama || '').trim();
+            const emailLow = String(att.email || att.Email || '').toLowerCase().trim();
+            let stLok = att.status_lokasi || att.Status_Lokasi || '';
+
+            if (jenisVal.toLowerCase().trim() === 'masuk' && String(stLok).toLowerCase().includes('pending lupa absen masuk')) {
+              const resolved =
+                (emailLow && resolvedLupaMap[`${emailLow}__${dateStr}`]) ||
+                (namaTrim && resolvedLupaMap[`${namaTrim.toLowerCase()}__${dateStr}`]);
+              if (resolved) {
+                clockStr = resolved.newTime || clockStr;
+                stLok = resolved.statusLokasi || stLok;
+              }
+            }
+
             return {
               ...att,
-              Nama: (att.Nama || att.nama || '').trim(),
+              Nama: namaTrim,
               Tanggal: dateStr,
               Jam: clockStr,
               Jenis: jenisVal,
+              ...(stLok ? { status_lokasi: stLok, Status_Lokasi: stLok } : {}),
               Status: att.Status || (jenisVal.toLowerCase() === 'masuk' ? 'Hadir' : 'Pulang')
             };
           });
@@ -1541,9 +1664,11 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
     try {
       setIsSyncing(true);
+      const parsedTanggal = parseSheetDate(editingEntry.waktu);
       const res = await api.updateAbsen({
         nama: editingEntry.nama,
         email: editingEntry.email || '',
+        tanggal: parsedTanggal,
         waktu: editingEntry.waktu,
         jenis: editingEntry.jenis,
         newTime: newTimeVal,
@@ -1552,21 +1677,24 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
       if (res.status === 'sukses') {
         // Optimistic update
-        setAttendanceData(prev => prev.map(a => {
-          const isTarget = (a.Nama || '').toLowerCase().trim() === editingEntry.nama.toLowerCase().trim() && 
-                           (a.Waktu === editingEntry.waktu || a.waktu === editingEntry.waktu || a.timestamp === editingEntry.waktu) &&
-                           ((a.Jenis || a.jenis || '').toLowerCase() === editingEntry.jenis.toLowerCase());
-          
-          if (isTarget) {
-            return {
-              ...a,
-              Jam: newTimeVal
-            };
-          }
-          return a;
-        }));
+        setAttendanceData(prev => {
+          const next = prev.map(a => {
+            const isTarget = (a.Nama || '').toLowerCase().trim() === editingEntry.nama.toLowerCase().trim() && 
+                             (a.Waktu === editingEntry.waktu || a.waktu === editingEntry.waktu || a.timestamp === editingEntry.waktu || (parsedTanggal && a.Tanggal === parsedTanggal)) &&
+                             ((a.Jenis || a.jenis || '').toLowerCase() === editingEntry.jenis.toLowerCase());
+            
+            if (isTarget) {
+              return {
+                ...a,
+                Jam: newTimeVal
+              };
+            }
+            return a;
+          });
+          hrHubMemoryCache.attendanceData = next;
+          return next;
+        });
         
-        setRefreshKey(p => p + 1);
         setEditingEntry(null);
       } else {
         alert("Gagal: " + res.message);
@@ -1578,7 +1706,30 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
     }
   };
 
+  const getLocalResolvedLupaMap = (): Record<string, { newTime: string; statusLokasi: string }> => {
+    try {
+      const raw = localStorage.getItem('flow_resolved_lupa_absen_v1');
+      return raw ? JSON.parse(raw) : {};
+    } catch (_) {
+      return {};
+    }
+  };
+
+  const saveLocalResolvedLupa = (nama: string, email: string, tanggal: string, newTime: string, statusLokasi: string) => {
+    try {
+      const current = getLocalResolvedLupaMap();
+      const nameKey = `${(nama || '').toLowerCase().trim()}__${tanggal}`;
+      current[nameKey] = { newTime, statusLokasi };
+      if (email) {
+        const emailKey = `${email.toLowerCase().trim()}__${tanggal}`;
+        current[emailKey] = { newTime, statusLokasi };
+      }
+      safeSetItem('flow_resolved_lupa_absen_v1', JSON.stringify(current));
+    } catch (_) {}
+  };
+
   const pendingLupaAbsenList = useMemo(() => {
+    const resolvedMap = getLocalResolvedLupaMap();
     const list: {
       nama: string;
       email: string;
@@ -1591,26 +1742,45 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       statusLokasi: string;
     }[] = [];
 
+    const seenKeys = new Set<string>();
+
     attendanceData.forEach((att) => {
       const stLok = String(att.status_lokasi || att.Status_Lokasi || att.Status || '');
       if (!stLok.toLowerCase().includes('pending lupa absen masuk')) return;
 
       const attNameLow = String(att.Nama || att.nama || '').toLowerCase().trim();
+      const attEmailLow = String(att.email || att.Email || '').toLowerCase().trim();
       const attDate = att.Tanggal || '';
+
+      // Jika sudah pernah di-ACC atau Ditolak oleh HR, jangan tampilkan lagi
+      if (
+        (attNameLow && resolvedMap[`${attNameLow}__${attDate}`]) ||
+        (attEmailLow && resolvedMap[`${attEmailLow}__${attDate}`])
+      ) {
+        return;
+      }
+
+      const dedupKey = `${attEmailLow || attNameLow}__${attDate}`;
+      if (seenKeys.has(dedupKey)) return;
+
       // Jika di tanggal yang sama karyawan tersebut sudah punya absen Masuk asli (bukan Lupa Absen Masuk), abaikan klaim duplikat ini
       const hasRealMasukOnSameDay = attendanceData.some((other) => {
         if (other === att) return false;
         const otherName = String(other.Nama || other.nama || '').toLowerCase().trim();
+        const otherEmail = String(other.email || other.Email || '').toLowerCase().trim();
         const otherJenis = String(other.Jenis || other.jenis || '').toLowerCase().trim();
         const otherStLok = String(other.status_lokasi || other.Status_Lokasi || other.Status || '').toLowerCase();
+        const samePerson = (attEmailLow && otherEmail === attEmailLow) || (attNameLow && otherName === attNameLow);
         return (
-          otherName === attNameLow &&
+          samePerson &&
           other.Tanggal === attDate &&
           otherJenis === 'masuk' &&
-          !otherStLok.includes('lupa absen')
+          !otherStLok.includes('pending lupa absen masuk')
         );
       });
       if (hasRealMasukOnSameDay) return;
+
+      seenKeys.add(dedupKey);
 
       const accMatch = stLok.match(/ACC=(\d{1,2}:\d{2})/i);
       const shiftStr = String(att.Shift || att.shift || 'Pagi');
@@ -1654,17 +1824,27 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
     try {
       setIsSyncing(true);
+      // Simpan status selesai verifikasi di penyimpanan lokal browser & VPS agar tidak pernah muncul lagi saat reload
+      saveLocalResolvedLupa(item.nama, item.email, item.tanggal, targetTime, newStatusLok);
+
       // Optimistic update agar antrean langsung hilang & status absen langsung berubah (0ms)
       setAttendanceData((prev) => {
         const next = prev.map((a) => {
+          const aNameLow = (a.Nama || a.nama || '').toLowerCase().trim();
+          const aEmailLow = (a.email || a.Email || '').toLowerCase().trim();
+          const itemNameLow = item.nama.toLowerCase().trim();
+          const itemEmailLow = (item.email || '').toLowerCase().trim();
+          const samePerson = (itemEmailLow && aEmailLow === itemEmailLow) || (itemNameLow && aNameLow === itemNameLow);
           const isTarget =
-            (a.Nama || '').toLowerCase().trim() === item.nama.toLowerCase().trim() &&
-            (a.Waktu === item.waktu || a.waktu === item.waktu || a.Tanggal === item.tanggal) &&
+            samePerson &&
+            (a.Tanggal === item.tanggal || a.Waktu === item.waktu || a.waktu === item.waktu) &&
             (a.Jenis || a.jenis || '').toLowerCase() === 'masuk';
           if (isTarget) {
             return {
               ...a,
               Jam: targetTime,
+              Waktu: `${item.tanggal}T${targetTime}:00`,
+              waktu: `${item.tanggal}T${targetTime}:00`,
               status_lokasi: newStatusLok,
               Status_Lokasi: newStatusLok
             };
@@ -1678,6 +1858,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       const res = await api.updateAbsen({
         nama: item.nama,
         email: item.email,
+        tanggal: item.tanggal,
         waktu: item.waktu,
         jenis: 'Masuk',
         newTime: targetTime,
@@ -1688,7 +1869,6 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       if (res.status !== 'sukses') {
         alert('Gagal memproses verifikasi: ' + (res.message || 'Kesalahan server'));
       }
-      setRefreshKey((p) => p + 1);
     } catch (e: any) {
       alert('Error: ' + e.message);
     } finally {
@@ -2057,9 +2237,21 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       }
     });
 
+    const statsMemo = new Map<string, ReturnType<typeof getDetailedStats>>();
+    const getCachedDetailedStats = (empName: string, months: string[]) => {
+      const key = `${empName.toLowerCase().trim()}__${months.join(',')}`;
+      let cached = statsMemo.get(key);
+      if (!cached) {
+        cached = getDetailedStats(empName, months);
+        statsMemo.set(key, cached);
+      }
+      return cached;
+    };
+
     // 3. Process Performance Stats (Monthly)
+    const filterMonthsArr = Array.from(filterMonths);
     const performanceStats: StudentPerformance[] = filteredEmployees.map(emp => {
-      const stats = getDetailedStats(emp.Nama, Array.from(filterMonths));
+      const stats = getCachedDetailedStats(emp.Nama, filterMonthsArr);
       const isPKL = (emp.Divisi || '').toUpperCase().includes('PKL');
       
       return {
@@ -2123,9 +2315,9 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           return true;
         };
 
-        const monthsArr = Array.from(filterMonths);
+        const monthsArr = filterMonthsArr;
         const monthSummaries = monthsArr.map(currentMonthStr => {
-          const stats = getDetailedStats(emp.nama, [currentMonthStr]);
+          const stats = getCachedDetailedStats(emp.nama, [currentMonthStr]);
           
           // Find in salaryDetails (synced from sheet) for THIS month
           const monthDetails = salaryDetails.filter(s => {
@@ -2164,8 +2356,8 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                   const m2 = month - 2;
                   const m1Str = `${year}-${String(m1).padStart(2, '0')}`;
                   const m2Str = `${year}-${String(m2).padStart(2, '0')}`;
-                  const ptsM1 = getDetailedStats(emp.nama, [m1Str]).liburPoints;
-                  const ptsM2 = getDetailedStats(emp.nama, [m2Str]).liburPoints;
+                  const ptsM1 = getCachedDetailedStats(emp.nama, [m1Str]).liburPoints;
+                  const ptsM2 = getCachedDetailedStats(emp.nama, [m2Str]).liburPoints;
                   
                   const qualifiedM1 = isEligibleForBonus(m1Str) && ptsM1 <= jatahLibur;
                   const qualifiedM2 = isEligibleForBonus(m2Str) && ptsM2 <= jatahLibur;

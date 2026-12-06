@@ -280,25 +280,138 @@ async function executeKlutoSyncJob(jobOpts = {}) {
   }
 }
 
+function normalizeKlutoBranchVps(raw) {
+  if (!raw) return '';
+  const cleaned = String(raw)
+    .replace(/^Flow\s*-\s*/i, '')
+    .replace(/^Flow\s+Salon\s*-?\s*/i, '')
+    .trim();
+  if (
+    !cleaned ||
+    cleaned === '-' ||
+    /^utama$/i.test(cleaned) ||
+    /^flow\s*salon$/i.test(cleaned) ||
+    /^semua$/i.test(cleaned)
+  ) {
+    return '';
+  }
+  if (/^cilegon$/i.test(cleaned)) return 'Pagebangan';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+function getKlutoBranchDirectoryVps() {
+  const branchSet = new Set();
+  const weightMap = new Map();
+
+  const addWeight = (key, branch, w) => {
+    if (!key || !branch) return;
+    let m = weightMap.get(key);
+    if (!m) {
+      m = new Map();
+      weightMap.set(key, m);
+    }
+    m.set(branch, (m.get(branch) || 0) + w);
+  };
+
+  if (dbCache && dbCache.salaryCache && typeof dbCache.salaryCache === 'object') {
+    const salaryKeys = Object.keys(dbCache.salaryCache)
+      .filter((k) => k.startsWith('all_salary__'))
+      .sort();
+    salaryKeys.forEach((k, idx) => {
+      const recencyMult = idx + 1;
+      const payload = dbCache.salaryCache[k];
+      if (!payload || !Array.isArray(payload.data)) return;
+      for (const emp of payload.data) {
+        const nKey = String(emp.nama || emp.Nama || '').toLowerCase().trim();
+        const eKey = String(emp.email || emp.Email || '').toLowerCase().trim();
+        const ikList = Array.isArray(emp.import_komisi) ? emp.import_komisi : [];
+        for (const ik of ikList) {
+          const br = normalizeKlutoBranchVps(ik.cabang || ik.Cabang);
+          if (br) {
+            branchSet.add(br);
+            const w = (Number(ik.omset || ik.omzet_netto || 1) + 1000) * recencyMult;
+            if (nKey) addWeight(`n:${nKey}`, br, w);
+            if (eKey) addWeight(`e:${eKey}`, br, w);
+            const idKey = String(ik.id_pegawai || '').trim();
+            if (idKey) addWeight(`id:${idKey}`, br, w);
+          }
+        }
+        const tpList = Array.isArray(emp.transaksi_prod) ? emp.transaksi_prod : [];
+        for (const tp of tpList) {
+          const br = normalizeKlutoBranchVps(tp.cabang || tp.Cabang);
+          if (br) {
+            branchSet.add(br);
+            const w = 500 * recencyMult;
+            if (nKey) addWeight(`n:${nKey}`, br, w);
+            if (eKey) addWeight(`e:${eKey}`, br, w);
+          }
+        }
+      }
+    });
+  }
+
+  const pickTopBranch = (key) => {
+    const m = weightMap.get(key);
+    if (!m) return '';
+    let bestBr = '';
+    let bestW = -1;
+    for (const [br, w] of m.entries()) {
+      if (w > bestW) {
+        bestW = w;
+        bestBr = br;
+      }
+    }
+    return bestBr;
+  };
+
+  const resolveEmployeeBranch = (emp) => {
+    const eKey = String(emp.email || emp.Email || '').toLowerCase().trim();
+    const nKey = String(emp.nama || emp.Nama || '').toLowerCase().trim();
+    const idKey = String(emp.id_pegawai || emp['ID Pegawai'] || emp.id_pos || emp.id || '').trim();
+    const fromKluto =
+      (idKey && pickTopBranch(`id:${idKey}`)) ||
+      (nKey && pickTopBranch(`n:${nKey}`)) ||
+      (eKey && pickTopBranch(`e:${eKey}`)) ||
+      '';
+    if (fromKluto) return fromKluto;
+    const fromSheet = normalizeKlutoBranchVps(emp.cabang || emp.Cabang);
+    if (fromSheet) {
+      branchSet.add(fromSheet);
+      return fromSheet;
+    }
+    return '';
+  };
+
+  return {
+    branches: Array.from(branchSet),
+    resolveEmployeeBranch
+  };
+}
+
 // Pangkas payload get_all_history dari 67 MB menjadi ~1.5 MB (atau ~150 KB dengan Gzip)
 // dengan membuang key duplikat, kolom foto Drive panjang yang tidak dipakai di kalkulasi HR Hub,
 // serta memfilter riwayat absensi ke tahun 2025+ (sehingga browser HP langsung render instan < 0.05 detik).
 function slimAllHistoryPayload(raw) {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.history)) return raw;
 
+  const klutoDir = getKlutoBranchDirectoryVps();
+
   const slimEmployees = Array.isArray(raw.employees)
-    ? raw.employees.map((e) => ({
-        _colA: e._colA || e.Timestamp || e.timestamp || '',
-        timestamp: e.timestamp || e.Timestamp || e._colA || '',
-        nama: e.nama || e.Nama || '',
-        email: e.email || e.Email || '',
-        jabatan: e.jabatan || e.Jabatan || '',
-        jam_khusus: e.jam_khusus || e.Jam_Khusus || e.jamkhusus || '',
-        masuk_tgl: e.masuk_tgl || e.Masuk_Tgl || e.join_date || e.Join_Date || '',
-        keluar_tgl: e.keluar_tgl || e.Keluar_Tgl || e.resign_date || e.Resign_Date || '',
-        id_pegawai: e.id_pegawai || e['ID Pegawai'] || e.id_pos || e.id || '',
-        cabang: e.cabang || e.Cabang || ''
-      }))
+    ? raw.employees.map((e) => {
+        const resolvedCabang = klutoDir.resolveEmployeeBranch(e);
+        return {
+          _colA: e._colA || e.Timestamp || e.timestamp || '',
+          timestamp: e.timestamp || e.Timestamp || e._colA || '',
+          nama: e.nama || e.Nama || '',
+          email: e.email || e.Email || '',
+          jabatan: e.jabatan || e.Jabatan || '',
+          jam_khusus: e.jam_khusus || e.Jam_Khusus || e.jamkhusus || '',
+          masuk_tgl: e.masuk_tgl || e.Masuk_Tgl || e.join_date || e.Join_Date || '',
+          keluar_tgl: e.keluar_tgl || e.Keluar_Tgl || e.resign_date || e.Resign_Date || '',
+          id_pegawai: e.id_pegawai || e['ID Pegawai'] || e.id_pos || e.id || '',
+          cabang: resolvedCabang
+        };
+      })
     : [];
 
   const extractDateKeyJkt = (val) => {
@@ -367,6 +480,7 @@ function slimAllHistoryPayload(raw) {
 
   return {
     ...raw,
+    klutoBranches: klutoDir.branches,
     employees: slimEmployees,
     history: slimHistory
   };
@@ -697,18 +811,7 @@ async function prewarmVpsCaches() {
     const prevDate = new Date(nowJkt.getFullYear(), nowJkt.getMonth() - 1, 1);
     const prevPeriod = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
 
-    // 1. Pre-warm get_all_history (untuk HR Hub) - disimpan sudah ramping (< 1.5 MB)
-    try {
-      const histRes = await fetch(`${GAS_URL}?action=get_all_history`);
-      const histData = await histRes.json();
-      if (histData && histData.status !== 'error') {
-        const slimmed = slimAllHistoryPayload(histData);
-        dbCache.salaryCache['get_all_history__action=get_all_history'] = slimmed;
-        saveDb();
-      }
-    } catch (_) {}
-
-    // 2. Pre-warm get_all_salary_data untuk bulan berjalan & bulan lalu
+    // 1. Pre-warm get_all_salary_data terlebih dahulu agar daftar cabang Kluto (Pagebangan, Cibeber, Serang, dll.) siap
     for (const per of [curPeriod, prevPeriod]) {
       try {
         const salRes = await fetch(`${GAS_URL}?action=get_all_salary_data&periode=${encodeURIComponent(per)}`);
@@ -720,6 +823,17 @@ async function prewarmVpsCaches() {
         }
       } catch (_) {}
     }
+
+    // 2. Pre-warm get_all_history (untuk HR Hub) - disimpan sudah ramping (< 1.5 MB) & diperkaya cabang dari Kluto
+    try {
+      const histRes = await fetch(`${GAS_URL}?action=get_all_history`);
+      const histData = await histRes.json();
+      if (histData && histData.status !== 'error') {
+        const slimmed = slimAllHistoryPayload(histData);
+        dbCache.salaryCache['get_all_history__action=get_all_history'] = slimmed;
+        saveDb();
+      }
+    } catch (_) {}
 
     dbCache.lastSyncedAt = new Date().toISOString();
     saveDb();

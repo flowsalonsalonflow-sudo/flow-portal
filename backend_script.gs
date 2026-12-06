@@ -992,6 +992,7 @@ function getAllSalaryData(e) {
 
     const formattedTransaksiProd = userTransaksiProd.map(r => ({
       tanggal: r.tanggal || r.Tanggal || r.waktu || r.Waktu || r.tgl || r.date || r.Date || "",
+      cabang: r.cabang || r.Cabang || "",
       harga_item: cleanNum(r.harga_item || r.Harga_Item || r.harga || r.total_harga || r.total || 0),
       jumlah: cleanNum(r.jumlah || r.Jumlah || r.qty || r.Qty || 1),
       sku: r.sku || r.SKU || "",
@@ -999,8 +1000,21 @@ function getAllSalaryData(e) {
       komisi: cleanNum(r.komisi || r.Komisi || 0)
     }));
 
+    const branchCountMap = {};
+    formattedImportKomisi.forEach(ik => {
+      const c = (ik.cabang || "").toString().trim();
+      if (c) branchCountMap[c] = (branchCountMap[c] || 0) + (ik.omset || 1);
+    });
+    formattedTransaksiProd.forEach(tp => {
+      const c = (tp.cabang || "").toString().trim();
+      if (c) branchCountMap[c] = (branchCountMap[c] || 0) + 1;
+    });
+    let resolvedCabang = (user.cabang || user.Cabang || "").toString().trim();
+    const topBranchEntry = Object.keys(branchCountMap).sort((a, b) => branchCountMap[b] - branchCountMap[a])[0];
+    if (topBranchEntry) resolvedCabang = topBranchEntry;
+
     return {
-      nama: user.nama, email: email, jabatan: user.jabatan,
+      nama: user.nama, email: email, jabatan: user.jabatan, cabang: resolvedCabang,
       joinDate: joinDateStr, join_date: joinDateStr, timestamp: joinDateStr, keluar_tgl: outDateStr,
       gaji_pokok: g_pokok, gaji_harian: Math.round(gajiHarian),
       target_omset: target_omset,

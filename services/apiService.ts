@@ -728,6 +728,43 @@ export const api = {
     return await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ ...data, type: 'submit_kasbon' }) });
   },
 
+  submitKasbonBatch: async (data: {
+    tanggal: string;
+    item: string;
+    entries: Array<{ email: string; nama: string; nominal: number; item?: string; tanggal?: string }>;
+  }) => {
+    const res = await fetchWithTimeout(GAS_URL, {
+      method: 'POST',
+      body: JSON.stringify({ ...data, type: 'submit_kasbon_batch' })
+    });
+    if (res && res.status === 'sukses') {
+      return res;
+    }
+    // Fallback jika dijalankan langsung ke GAS lama yang belum mengenal submit_kasbon_batch
+    if (Array.isArray(data.entries) && data.entries.length > 0) {
+      let successCount = 0;
+      for (const entry of data.entries) {
+        const singleRes = await fetchWithTimeout(GAS_URL, {
+          method: 'POST',
+          body: JSON.stringify({
+            type: 'submit_kasbon',
+            email: entry.email || '',
+            nama: entry.nama || '',
+            tanggal: entry.tanggal || data.tanggal,
+            item: entry.item || data.item,
+            nominal: entry.nominal,
+            isEdit: false
+          })
+        });
+        if (singleRes && singleRes.status === 'sukses') successCount++;
+      }
+      if (successCount > 0) {
+        return { status: 'sukses', count: successCount, message: `${successCount} kasbon berhasil disimpan` };
+      }
+    }
+    return res;
+  },
+
   deleteKasbon: async (data: any) => {
     return await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ ...data, type: 'delete_kasbon' }) });
   },

@@ -63,7 +63,8 @@ let dbCache = {
   historyByEmail: {},
   salaryCache: {},
   localAbsensiQueue: [],
-  absenOverrides: {}
+  absenOverrides: {},
+  kasbonOverrides: []
 };
 
 if (fs.existsSync(DB_FILE)) {
@@ -385,6 +386,306 @@ if (dbCache && dbCache.salaryCache) {
   }
 }
 
+function normalizeKasbonDateVps(rawVal, fallbackPeriode = '') {
+  if (!rawVal) return fallbackPeriode ? `${fallbackPeriode}-01` : '';
+  const s = String(rawVal).trim();
+  const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoM && !s.includes('T')) return `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
+  const slashM = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (slashM) {
+    const p1 = parseInt(slashM[1], 10);
+    const p2 = parseInt(slashM[2], 10);
+    const y = slashM[3];
+    const prefMonth = fallbackPeriode && fallbackPeriode.length >= 7 ? parseInt(fallbackPeriode.slice(5, 7), 10) : 0;
+    let m = p1;
+    let d = p2;
+    if (p1 > 12) {
+      d = p1;
+      m = p2;
+    } else if (p2 > 12) {
+      m = p1;
+      d = p2;
+    } else if (prefMonth && p2 === prefMonth && p1 !== prefMonth) {
+      d = p1;
+      m = p2;
+    }
+    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+  const dt = new Date(s);
+  if (!isNaN(dt.getTime())) {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(dt);
+  }
+  if (isoM) return `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
+  return fallbackPeriode ? `${fallbackPeriode}-01` : s;
+}
+
+function isSameKasbonItemVps(a, b, fallbackPeriode = '') {
+  if (!a || !b) return false;
+  const dA = normalizeKasbonDateVps(a.tanggal, fallbackPeriode);
+  const dB = normalizeKasbonDateVps(b.tanggal, fallbackPeriode);
+  const nA = Number(String(a.nominal || 0).replace(/[^\d.-]/g, '')) || 0;
+  const nB = Number(String(b.nominal || 0).replace(/[^\d.-]/g, '')) || 0;
+  const iA = String(a.item || a.keterangan || '').toLowerCase().trim();
+  const iB = String(b.item || b.keterangan || '').toLowerCase().trim();
+  const dateMatch = !dA || !dB || dA === dB;
+  const nomMatch = Math.abs(nA - nB) < 1;
+  const itemMatch = !iA || !iB || iA === iB;
+  return dateMatch && nomMatch && itemMatch;
+}
+
+function applyKasbonOverridesToEmployee(emp, periode) {
+  if (!emp || typeof emp !== 'object') return emp;
+  const empEmail = String(emp.email || emp.Email || '').toLowerCase().trim();
+  const empNama = String(emp.nama || emp.Nama || '').toLowerCase().trim();
+  const rawList = Array.isArray(emp.kasbon_list)
+    ? emp.kasbon_list
+    : Array.isArray(emp.kasbon)
+    ? emp.kasbon
+    : [];
+
+  let list = rawList.map((it) => {
+    const cleanItem = String(it.item || it.keterangan || 'Kasbon').trim();
+    return {
+      ...it,
+      item: cleanItem,
+      keterangan: cleanItem,
+      tanggal: normalizeKasbonDateVps(it.tanggal, periode),
+      nominal: Number(String(it.nominal || 0).replace(/[^\d.-]/g, '')) || 0
+    };
+  });
+
+  const overrides = Array.isArray(dbCache.kasbonOverrides) ? dbCache.kasbonOverrides : [];
+  const empOps = overrides.filter((op) => {
+    const opEmail = String(op.email || '').toLowerCase().trim();
+    const opNama = String(op.nama || '').toLowerCase().trim();
+    return (empEmail && opEmail && empEmail === opEmail) || (empNama && opNama && empNama === opNama);
+  });
+
+  if (empOps.length > 0) {
+    for (const op of empOps) {
+      const snaps = Array.isArray(op.previousSnapshots) ? [...op.previousSnapshots] : [];
+      if (op.oldData) snaps.push(op.oldData);
+      if (op.type === 'delete') {
+        snaps.push({ tanggal: op.tanggal, periode: op.periode, item: op.item, nominal: op.nominal });
+      }
+      for (const snap of snaps) {
+        const idx = list.findIndex((it) => !it._overrideId && isSameKasbonItemVps(it, snap, periode));
+        if (idx !== -1) {
+          list.splice(idx, 1);
+        }
+      }
+
+      if ((op.type === 'add' || op.type === 'edit') && op.periode === periode) {
+        const existIdx = list.findIndex(
+          (it) => !it._overrideId && isSameKasbonItemVps(it, { tanggal: op.tanggal, nominal: op.nominal, item: op.item }, periode)
+        );
+        if (existIdx !== -1) {
+          list[existIdx] = {
+            ...list[existIdx],
+            item: op.item,
+            keterangan: op.item,
+            tanggal: op.tanggal,
+            nominal: op.nominal,
+            _overrideId: op.id
+          };
+        } else {
+          list.push({
+            item: op.item,
+            keterangan: op.item,
+            tanggal: op.tanggal,
+            nominal: op.nominal,
+            _overrideId: op.id
+          });
+        }
+      }
+    }
+  }
+
+  const cleanList = list.map(({ _overrideId, ...rest }) => rest);
+  const oldTotal = Number(emp.total_kasbon) || 0;
+  const newTotal = cleanList.reduce((acc, cur) => acc + (Number(cur.nominal) || 0), 0);
+
+  if (Array.isArray(emp.kasbon_list) || emp.total_kasbon !== undefined) {
+    emp.kasbon_list = cleanList;
+    emp.total_kasbon = newTotal;
+    if (typeof emp.gaji_aktual === 'number') {
+      emp.sisa_gaji = Math.round(emp.gaji_aktual - newTotal);
+    } else if (emp.sisa_gaji !== undefined) {
+      emp.sisa_gaji = Math.round((Number(emp.sisa_gaji) || 0) - (newTotal - oldTotal));
+    }
+  }
+  if (Array.isArray(emp.kasbon)) {
+    emp.kasbon = cleanList;
+  }
+  return emp;
+}
+
+function applyKasbonOverridesToSalaryPayload(periode, salaryPayload) {
+  if (!salaryPayload || typeof salaryPayload !== 'object') return salaryPayload;
+  if (Array.isArray(salaryPayload.data)) {
+    salaryPayload.data = salaryPayload.data.map((emp) =>
+      applyKasbonOverridesToEmployee({ ...emp }, periode || emp.periode || '')
+    );
+  } else if (Array.isArray(salaryPayload.kasbon) || Array.isArray(salaryPayload.kasbon_list)) {
+    applyKasbonOverridesToEmployee(salaryPayload, periode || salaryPayload.periode || '');
+  }
+  return salaryPayload;
+}
+
+function recordKasbonOverrideOnVps(postType, payload) {
+  if (!Array.isArray(dbCache.kasbonOverrides)) {
+    dbCache.kasbonOverrides = [];
+  }
+  const email = String(payload.email || '').toLowerCase().trim();
+  const nama = String(payload.nama || '').trim();
+  const namaLow = nama.toLowerCase();
+  const tanggal = normalizeKasbonDateVps(payload.tanggal || new Date().toISOString().slice(0, 10));
+  const periode = tanggal.slice(0, 7);
+  const item = String(payload.item || payload.keterangan || 'Kasbon').trim();
+  const nominal = Number(String(payload.nominal || 0).replace(/[^\d.-]/g, '')) || 0;
+
+  const isSameEmp = (op) => {
+    const opE = String(op.email || '').toLowerCase().trim();
+    const opN = String(op.nama || '').toLowerCase().trim();
+    return (email && opE && email === opE) || (namaLow && opN && namaLow === opN);
+  };
+
+  const affectedPeriods = new Set([periode]);
+
+  if (postType === 'submit_kasbon') {
+    if (payload.isEdit && payload.oldData) {
+      const oldTanggal = normalizeKasbonDateVps(payload.oldData.tanggal, periode);
+      const oldPeriode = oldTanggal ? oldTanggal.slice(0, 7) : periode;
+      const oldNominal = Number(String(payload.oldData.nominal || 0).replace(/[^\d.-]/g, '')) || 0;
+      const oldItem = String(payload.oldData.item || payload.oldData.keterangan || '').trim();
+      affectedPeriods.add(oldPeriode);
+
+      const existIdx = dbCache.kasbonOverrides.findIndex(
+        (op) =>
+          op.type !== 'delete' &&
+          isSameEmp(op) &&
+          isSameKasbonItemVps(op, { tanggal: oldTanggal, nominal: oldNominal, item: oldItem }, oldPeriode)
+      );
+
+      if (existIdx !== -1) {
+        const prev = dbCache.kasbonOverrides[existIdx];
+        const historySnaps = Array.isArray(prev.previousSnapshots) ? [...prev.previousSnapshots] : [];
+        historySnaps.push({
+          tanggal: prev.tanggal,
+          periode: prev.periode,
+          nominal: prev.nominal,
+          item: prev.item
+        });
+        dbCache.kasbonOverrides[existIdx] = {
+          ...prev,
+          tanggal,
+          periode,
+          item,
+          nominal,
+          previousSnapshots: historySnaps,
+          updatedAt: Date.now()
+        };
+      } else {
+        dbCache.kasbonOverrides.push({
+          id: `kb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          type: 'edit',
+          email,
+          nama,
+          tanggal,
+          periode,
+          item,
+          nominal,
+          oldData: {
+            tanggal: oldTanggal,
+            periode: oldPeriode,
+            item: oldItem,
+            nominal: oldNominal
+          },
+          previousSnapshots: [
+            {
+              tanggal: oldTanggal,
+              periode: oldPeriode,
+              item: oldItem,
+              nominal: oldNominal
+            }
+          ],
+          updatedAt: Date.now()
+        });
+      }
+    } else {
+      dbCache.kasbonOverrides.push({
+        id: `kb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        type: 'add',
+        email,
+        nama,
+        tanggal,
+        periode,
+        item,
+        nominal,
+        previousSnapshots: [],
+        updatedAt: Date.now()
+      });
+    }
+  } else if (postType === 'delete_kasbon') {
+    const existIdx = dbCache.kasbonOverrides.findIndex(
+      (op) => op.type !== 'delete' && isSameEmp(op) && isSameKasbonItemVps(op, { tanggal, nominal, item }, periode)
+    );
+    if (existIdx !== -1) {
+      const prev = dbCache.kasbonOverrides[existIdx];
+      const historySnaps = Array.isArray(prev.previousSnapshots) ? [...prev.previousSnapshots] : [];
+      historySnaps.push({
+        tanggal: prev.tanggal,
+        periode: prev.periode,
+        nominal: prev.nominal,
+        item: prev.item
+      });
+      dbCache.kasbonOverrides[existIdx] = {
+        ...prev,
+        type: 'delete',
+        previousSnapshots: historySnaps,
+        updatedAt: Date.now()
+      };
+    } else {
+      dbCache.kasbonOverrides.push({
+        id: `kb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        type: 'delete',
+        email,
+        nama,
+        tanggal,
+        periode,
+        item,
+        nominal,
+        previousSnapshots: [{ tanggal, periode, item, nominal }],
+        updatedAt: Date.now()
+      });
+    }
+  }
+
+  // Terapkan langsung ke seluruh cache gaji di RAM VPS agar perubahan terlihat dalam 0 detik
+  if (dbCache.salaryCache && typeof dbCache.salaryCache === 'object') {
+    for (const k of Object.keys(dbCache.salaryCache)) {
+      if (k.startsWith('all_salary__')) {
+        const per = k.replace('all_salary__', '');
+        if (!per || affectedPeriods.has(per)) {
+          dbCache.salaryCache[k] = applyKasbonOverridesToSalaryPayload(per, dbCache.salaryCache[k]);
+        }
+      } else if (k.startsWith('salary__')) {
+        const parts = k.split('__');
+        const per = parts[2] || '';
+        if (!per || affectedPeriods.has(per)) {
+          dbCache.salaryCache[k] = applyKasbonOverridesToSalaryPayload(per, dbCache.salaryCache[k]);
+        }
+      }
+    }
+  }
+  saveDb();
+}
+
 // Pre-warm Cache HR Hub & Absensi di latar belakang agar saat halaman dibuka selalu instan (< 0.05 detik)
 let isPrewarming = false;
 async function prewarmVpsCaches() {
@@ -411,8 +712,9 @@ async function prewarmVpsCaches() {
     for (const per of [curPeriod, prevPeriod]) {
       try {
         const salRes = await fetch(`${GAS_URL}?action=get_all_salary_data&periode=${encodeURIComponent(per)}`);
-        const salData = await salRes.json();
+        let salData = await salRes.json();
         if (salData && salData.status === 'sukses' && Array.isArray(salData.data)) {
+          salData = applyKasbonOverridesToSalaryPayload(per, salData);
           dbCache.salaryCache[`all_salary__${per}`] = salData;
           saveDb();
         }
@@ -751,7 +1053,7 @@ const server = http.createServer(async (req, res) => {
 
         const fetchSalaryFromGas = async (cacheKey) => {
           const upstream = await fetch(`${GAS_URL}?${qs}`);
-          const data = await upstream.json();
+          let data = await upstream.json();
           if (data && data.status !== 'error') {
             // Jika sheet uji coba (TES VPS) tab Import Komisi-nya masih 0 baris karena #REF! IMPORTRANGE,
             // otomatis ambil import_komisi & total_point dari sheet produksi utama (BACKUP_GAS_URL)
@@ -777,6 +1079,7 @@ const server = http.createServer(async (req, res) => {
                 }
               } catch (_) {}
             }
+            data = applyKasbonOverridesToSalaryPayload(periode, data);
             dbCache.salaryCache[cacheKey] = data;
             saveDb();
           }
@@ -793,14 +1096,14 @@ const server = http.createServer(async (req, res) => {
             cachedSalary.import_komisi.length > 0
           ) {
             fetchSalaryFromGas(salaryKey).catch(() => {});
-            return sendJson(res, 200, cachedSalary, req);
+            return sendJson(res, 200, applyKasbonOverridesToSalaryPayload(periode, cachedSalary), req);
           }
           try {
             const data = await fetchSalaryFromGas(salaryKey);
             return sendJson(res, 200, data, req);
           } catch (e) {
             if (cachedSalary) {
-              return sendJson(res, 200, cachedSalary, req);
+              return sendJson(res, 200, applyKasbonOverridesToSalaryPayload(periode, cachedSalary), req);
             }
             throw e;
           }
@@ -820,10 +1123,37 @@ const server = http.createServer(async (req, res) => {
                   const bRes = await fetch(`${BACKUP_GAS_URL}?${qs}`);
                   const bData = await bRes.json();
                   if (bData && bData.status === 'sukses' && Array.isArray(bData.data) && bData.data.length > 0) {
+                    // Gabungkan import_komisi dari BACKUP_GAS_URL namun tetap pertahankan kasbon_list dari GAS_URL utama
+                    const primaryByKey = new Map();
+                    for (const pEmp of data.data) {
+                      const eKey = String(pEmp.email || pEmp.Email || '').toLowerCase().trim();
+                      const nKey = String(pEmp.nama || pEmp.Nama || '').toLowerCase().trim();
+                      if (eKey) primaryByKey.set(`e:${eKey}`, pEmp);
+                      if (nKey) primaryByKey.set(`n:${nKey}`, pEmp);
+                    }
+                    bData.data = bData.data.map((bEmp) => {
+                      const eKey = String(bEmp.email || bEmp.Email || '').toLowerCase().trim();
+                      const nKey = String(bEmp.nama || bEmp.Nama || '').toLowerCase().trim();
+                      const pEmp = (eKey && primaryByKey.get(`e:${eKey}`)) || (nKey && primaryByKey.get(`n:${nKey}`));
+                      if (pEmp && Array.isArray(pEmp.kasbon_list) && pEmp.kasbon_list.length >= (bEmp.kasbon_list?.length || 0)) {
+                        const newTot = pEmp.kasbon_list.reduce((acc, c) => acc + (Number(c.nominal) || 0), 0);
+                        return {
+                          ...bEmp,
+                          kasbon_list: pEmp.kasbon_list,
+                          total_kasbon: newTot,
+                          sisa_gaji:
+                            typeof bEmp.gaji_aktual === 'number'
+                              ? Math.round(bEmp.gaji_aktual - newTot)
+                              : (Number(bEmp.sisa_gaji) || 0) - (newTot - (Number(bEmp.total_kasbon) || 0))
+                        };
+                      }
+                      return bEmp;
+                    });
                     data = bData;
                   }
                 } catch (_) {}
               }
+              data = applyKasbonOverridesToSalaryPayload(periode, data);
               dbCache.salaryCache[allSalaryKey] = data;
               saveDb();
             }
@@ -833,13 +1163,13 @@ const server = http.createServer(async (req, res) => {
           const cachedAll = dbCache.salaryCache[allSalaryKey];
           if (!forceRefresh && cachedAll && cachedAll.status === 'sukses' && Array.isArray(cachedAll.data) && cachedAll.data.length > 0) {
             fetchAllSalaryFromGas().catch(() => {});
-            return sendJson(res, 200, cachedAll, req);
+            return sendJson(res, 200, applyKasbonOverridesToSalaryPayload(periode, cachedAll), req);
           }
           try {
             const data = await fetchAllSalaryFromGas();
             return sendJson(res, 200, data, req);
           } catch (e) {
-            if (cachedAll) return sendJson(res, 200, cachedAll, req);
+            if (cachedAll) return sendJson(res, 200, applyKasbonOverridesToSalaryPayload(periode, cachedAll), req);
             throw e;
           }
         }
@@ -1065,12 +1395,98 @@ const server = http.createServer(async (req, res) => {
           }, req);
         }
 
+        // Simpan Kasbon (Tambah / Edit / Hapus / Massal) secara instan (< 0.05 detik) di VPS + sinkron latar belakang ke Google Sheets
+        if (postType === 'submit_kasbon' || postType === 'delete_kasbon' || postType === 'submit_kasbon_batch') {
+          if (postType === 'submit_kasbon_batch') {
+            const batchEntries = Array.isArray(payload.entries) ? payload.entries : [];
+            for (const entry of batchEntries) {
+              recordKasbonOverrideOnVps('submit_kasbon', {
+                email: entry.email || '',
+                nama: entry.nama || '',
+                tanggal: entry.tanggal || payload.tanggal || new Date().toISOString().slice(0, 10),
+                item: entry.item || payload.item || 'Kasbon',
+                nominal: entry.nominal,
+                isEdit: false
+              });
+            }
+
+            // Sinkronkan ke Google Sheets di latar belakang (coba batch terlebih dahulu, fallback satu per satu jika GAS belum diupdate)
+            (async () => {
+              try {
+                const bRes = await fetch(GAS_URL, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                  body: JSON.stringify(payload)
+                });
+                const bJson = await bRes.json().catch(() => ({}));
+                if (!bJson || bJson.status !== 'sukses') {
+                  for (const entry of batchEntries) {
+                    await fetch(GAS_URL, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                      body: JSON.stringify({
+                        type: 'submit_kasbon',
+                        email: entry.email || '',
+                        nama: entry.nama || '',
+                        tanggal: entry.tanggal || payload.tanggal,
+                        item: entry.item || payload.item || 'Kasbon',
+                        nominal: entry.nominal,
+                        isEdit: false
+                      })
+                    }).catch(() => {});
+                  }
+                }
+                await prewarmVpsCaches().catch(() => {});
+              } catch (e) {
+                console.warn('Background GAS batch kasbon sync warning:', e.message);
+              }
+            })();
+
+            return sendJson(
+              res,
+              200,
+              {
+                status: 'sukses',
+                savedOnVps: true,
+                count: batchEntries.length,
+                message: `${batchEntries.length} kasbon berhasil disimpan`
+              },
+              req
+            );
+          }
+
+          recordKasbonOverrideOnVps(postType, payload);
+
+          // Kirim ke Google Sheets di latar belakang tanpa membuat HR menunggu 3-6 detik
+          fetch(GAS_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload)
+          })
+            .then(() => prewarmVpsCaches().catch(() => {}))
+            .catch((e) => console.warn('Background GAS kasbon sync warning:', e.message));
+
+          return sendJson(
+            res,
+            200,
+            {
+              status: 'sukses',
+              savedOnVps: true,
+              message:
+                postType === 'delete_kasbon'
+                  ? 'Kasbon berhasil dihapus'
+                  : payload.isEdit
+                  ? 'Kasbon berhasil diperbaharui'
+                  : 'Kasbon berhasil ditambahkan'
+            },
+            req
+          );
+        }
+
         // Bersihkan cache gaji di VPS jika ada perubahan data dari HR Hub
         if (
           [
             'deduplicate_pos_kluto',
-            'submit_kasbon',
-            'delete_kasbon',
             'submit_transfer',
             'delete_transfer',
             'submit_izin',
@@ -1145,8 +1561,6 @@ const server = http.createServer(async (req, res) => {
         if (
           [
             'deduplicate_pos_kluto',
-            'submit_kasbon',
-            'delete_kasbon',
             'submit_transfer',
             'delete_transfer',
             'submit_izin',

@@ -92,6 +92,7 @@ function doPost(e){
       case "update_absen": return updateAbsen(p);
       case "tugas": return submitChecklist(p);
       case "submit_kasbon": return submitKasbon(p);
+      case "submit_kasbon_batch": return submitKasbonBatch(p);
       case "delete_kasbon": return deleteKasbon(p);
       case "submit_transfer": return submitTransfer(p);
       case "delete_transfer": return deleteTransfer(p);
@@ -1935,6 +1936,60 @@ function submitKasbon(p) {
 
   sh.appendRow(newRowData);
   return response({status:"sukses", message:"Kasbon berhasil ditambahkan"});
+}
+
+function submitKasbonBatch(p) {
+  const ss = getSS();
+  if(!ss) return response({status:"error", message:"Sheet not accessible"});
+  let sh = ss.getSheetByName("Kasbon");
+  if(!sh) sh = ss.getSheets().find(s => s.getName().toLowerCase().includes("kasbon"));
+  if(!sh) return response({status:"error", message:"Sheet Kasbon tidak ditemukan"});
+
+  const entries = Array.isArray(p.entries) ? p.entries : [];
+  if (entries.length === 0) return response({status:"error", message:"Tidak ada karyawan yang dipilih"});
+
+  const rows = sh.getDataRange().getValues();
+  const headers = rows[0].map(h => h.toString().toLowerCase().trim().replace(/\s+/g, '_'));
+  const idxWaktu = headers.findIndex(h => h.includes("tanggal") || h.includes("waktu") || h.includes("date"));
+  let idxEmail = headers.findIndex(h => h.includes("email") || h.includes("user"));
+  const idxNama = headers.findIndex(h => h.includes("nama") || h.includes("karyawan") || h.includes("pegawai"));
+  const idxItem = headers.findIndex(h => h.includes("item") || h.includes("keterangan") || h.includes("uraian") || h.includes("deskripsi"));
+  const idxNominal = headers.findIndex(h => h.includes("nominal") || h.includes("jumlah") || h.includes("kasbon") || h.includes("total"));
+
+  if (idxWaktu === -1 || idxNominal === -1) {
+    return response({status:"error", message:"Header sheet Kasbon tidak lengkap (Perlu minimal: Tanggal & Nominal)"});
+  }
+
+  const hasAnyEmail = entries.some(e => e && e.email);
+  if (idxEmail === -1 && hasAnyEmail) {
+    idxEmail = headers.length;
+    headers.push("email");
+    sh.getRange(1, idxEmail + 1).setValue("Email").setFontWeight("bold");
+  }
+
+  const defaultDateStr = toKlutoDateKeyBackend(p.tanggal || new Date());
+  const defaultItem = (p.item || p.keterangan || "Kasbon").toString().trim();
+
+  const newRows = entries.map(entry => {
+    const eDateStr = toKlutoDateKeyBackend(entry.tanggal || defaultDateStr || new Date());
+    const eWaktu = eDateStr ? new Date(eDateStr + "T12:00:00+07:00") : new Date();
+    const eEmail = (entry.email || "").toString().toLowerCase().trim();
+    const eNama = (entry.nama || "").toString().trim();
+    const eItem = (entry.item || defaultItem || "Kasbon").toString().trim();
+    const eNominal = cleanNumBackend(entry.nominal);
+
+    const rowData = new Array(headers.length).fill("");
+    rowData[idxWaktu] = eWaktu;
+    if (idxEmail !== -1 && eEmail) rowData[idxEmail] = eEmail;
+    if (idxNama !== -1 && eNama) rowData[idxNama] = eNama;
+    if (idxItem !== -1) rowData[idxItem] = eItem;
+    rowData[idxNominal] = eNominal;
+    return rowData;
+  });
+
+  const startRow = sh.getLastRow() + 1;
+  sh.getRange(startRow, 1, newRows.length, headers.length).setValues(newRows);
+  return response({status:"sukses", count: newRows.length, message: newRows.length + " kasbon berhasil ditambahkan"});
 }
 
 function deleteKasbon(p) {

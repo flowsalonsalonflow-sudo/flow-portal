@@ -349,6 +349,25 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
   });
 
   const [isSubmittingKasbon, setIsSubmittingKasbon] = useState(false);
+  const [kasbonAdjustMode, setKasbonAdjustMode] = useState<'direct' | 'add' | 'subtract'>('direct');
+  const [kasbonAdjustAmount, setKasbonAdjustAmount] = useState<string>('');
+  const [bulkKasbonDialog, setBulkKasbonDialog] = useState<{
+    show: boolean;
+    tanggal: string;
+    item: string;
+    defaultNominal: string;
+    branchFilter: string;
+    searchQuery: string;
+    selectedMap: Record<string, string>;
+  }>({
+    show: false,
+    tanggal: new Date().toISOString().slice(0, 10),
+    item: '',
+    defaultNominal: '150000',
+    branchFilter: 'All',
+    searchQuery: '',
+    selectedMap: {}
+  });
 
   const [izinDialog, setIzinDialog] = useState<{
     show: boolean;
@@ -553,15 +572,27 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
   const handleKasbonSubmit = async () => {
     if (!kasbonDialog.data.item || !kasbonDialog.data.nominal) {
-      alert("Harap isi semua data kasbon.");
+      alert("Harap isi keterangan dan nominal kasbon.");
       return;
     }
     const cleanNominal = Number(String(kasbonDialog.data.nominal).replace(/[^\d]/g, '')) || 0;
+    const activePeriod =
+      selectedSalaryStat?.month ||
+      selectedSalaryStat?.periode ||
+      selectedSalaryStat?.sourceMonth ||
+      Array.from(filterMonths)[0] ||
+      new Date().toISOString().slice(0, 7);
+    const normalizedTanggal =
+      parseSheetDate(kasbonDialog.data.tanggal, activePeriod) ||
+      kasbonDialog.data.tanggal ||
+      `${activePeriod}-01`;
+    const targetPeriod = normalizedTanggal.slice(0, 7) || activePeriod;
 
     try {
       setIsSubmittingKasbon(true);
       const res = await api.submitKasbon({
         ...kasbonDialog.data,
+        tanggal: normalizedTanggal,
         nominal: cleanNominal,
         isEdit: kasbonDialog.isEdit
       });
@@ -570,33 +601,87 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
         const targetEmailLow = (kasbonDialog.data.email || selectedSalaryStat?.email || '').toLowerCase().trim();
         const targetNamaLow = (kasbonDialog.data.nama || selectedSalaryStat?.nama || '').toLowerCase().trim();
 
-        const applyKasbonUpdateToList = (oldListRaw: any[]) => {
+        const isSameKasbonEntry = (it: any, od: any) => {
+          if (!it || !od) return false;
+          if (it === od) return true;
+          const itDate = parseSheetDate(it.tanggal, activePeriod) || String(it.tanggal || '');
+          const odDate = parseSheetDate(od.tanggal, activePeriod) || String(od.tanggal || '');
+          const itItem = String(it.item || it.keterangan || '').toLowerCase().trim();
+          const odItem = String(od.item || od.keterangan || '').toLowerCase().trim();
+          return (
+            itItem === odItem &&
+            Math.abs((Number(it.nominal) || 0) - (Number(od.nominal) || 0)) < 1 &&
+            (!itDate || !odDate || itDate === odDate)
+          );
+        };
+
+        const applyKasbonUpdateToList = (oldListRaw: any[], rowPeriod?: string) => {
+          const effPeriod = rowPeriod || activePeriod;
           const oldList = Array.isArray(oldListRaw) ? [...oldListRaw] : [];
           if (kasbonDialog.isEdit && kasbonDialog.data.oldData) {
             const od = kasbonDialog.data.oldData;
-            return oldList.map((it: any) =>
-              it === od || (it.item === od.item && Number(it.nominal) === Number(od.nominal) && it.tanggal === od.tanggal)
-                ? { item: kasbonDialog.data.item, nominal: cleanNominal, tanggal: kasbonDialog.data.tanggal }
-                : it
-            );
+            let matched = false;
+            const updated: any[] = [];
+            for (const it of oldList) {
+              if (!matched && isSameKasbonEntry(it, od)) {
+                matched = true;
+                if (!effPeriod || effPeriod === targetPeriod) {
+                  updated.push({
+                    ...it,
+                    item: kasbonDialog.data.item,
+                    keterangan: kasbonDialog.data.item,
+                    nominal: cleanNominal,
+                    tanggal: normalizedTanggal
+                  });
+                }
+              } else {
+                updated.push(it);
+              }
+            }
+            if (!matched && (!effPeriod || effPeriod === targetPeriod)) {
+              updated.push({
+                item: kasbonDialog.data.item,
+                keterangan: kasbonDialog.data.item,
+                nominal: cleanNominal,
+                tanggal: normalizedTanggal
+              });
+            }
+            return updated;
+          }
+          if (effPeriod && effPeriod !== targetPeriod) {
+            return oldList;
           }
           return [
             ...oldList,
-            { item: kasbonDialog.data.item, nominal: cleanNominal, tanggal: kasbonDialog.data.tanggal }
+            {
+              item: kasbonDialog.data.item,
+              keterangan: kasbonDialog.data.item,
+              nominal: cleanNominal,
+              tanggal: normalizedTanggal
+            }
           ];
+        };
+
+        const updateEmpSalaryRow = (row: any) => {
+          const rowPer = row.month || row.periode || row.sourceMonth || activePeriod;
+          const nextList = applyKasbonUpdateToList(row.kasbon_list, rowPer);
+          const newTotalKasbon = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
+          const oldTotalKasbon = Number(row.total_kasbon) || 0;
+          const diff = newTotalKasbon - oldTotalKasbon;
+          return {
+            ...row,
+            kasbon_list: nextList,
+            total_kasbon: newTotalKasbon,
+            sisa_gaji:
+              typeof row.gaji_aktual === 'number'
+                ? Math.round(row.gaji_aktual - newTotalKasbon)
+                : (Number(row.sisa_gaji) || 0) - diff
+          };
         };
 
         setSelectedSalaryStat((prev: any) => {
           if (!prev) return prev;
-          const nextList = applyKasbonUpdateToList(prev.kasbon_list);
-          const newTotalKasbon = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
-          const diff = newTotalKasbon - (Number(prev.total_kasbon) || 0);
-          return {
-            ...prev,
-            kasbon_list: nextList,
-            total_kasbon: newTotalKasbon,
-            sisa_gaji: (Number(prev.sisa_gaji) || 0) - diff
-          };
+          return updateEmpSalaryRow(prev);
         });
 
         setSalaryDetails((prev) => {
@@ -605,23 +690,31 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             const sNama = (s.nama || s.Nama || '').toLowerCase().trim();
             const isSameUser = (targetEmailLow && sEmail === targetEmailLow) || (targetNamaLow && sNama === targetNamaLow);
             if (!isSameUser) return s;
-            const nextList = applyKasbonUpdateToList(s.kasbon_list);
-            const newTotalKasbon = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
-            const diff = newTotalKasbon - (Number(s.total_kasbon) || 0);
-            return {
-              ...s,
-              kasbon_list: nextList,
-              total_kasbon: newTotalKasbon,
-              sisa_gaji: (Number(s.sisa_gaji) || 0) - diff
-            };
+            return updateEmpSalaryRow(s);
           });
           hrHubMemoryCache.salaryDetails = next;
           safeSetItem('glow_salary_details_cache', JSON.stringify(next));
           return next;
         });
 
-        setKasbonDialog(prev => ({ ...prev, show: false }));
-        forceRefreshAllSalaryAndHistory();
+        // Sinkronkan juga cache per bulan (salaryMonthCacheRef) agar saat ganti bulan/tab tidak tertimpa data lama
+        Object.keys(salaryMonthCacheRef.current || {}).forEach((cacheKey) => {
+          const arr = salaryMonthCacheRef.current[cacheKey];
+          if (Array.isArray(arr)) {
+            salaryMonthCacheRef.current[cacheKey] = arr.map((s: any) => {
+              const sEmail = (s.email || s.Email || '').toLowerCase().trim();
+              const sNama = (s.nama || s.Nama || '').toLowerCase().trim();
+              const isSameUser = (targetEmailLow && sEmail === targetEmailLow) || (targetNamaLow && sNama === targetNamaLow);
+              if (!isSameUser) return s;
+              return updateEmpSalaryRow(s);
+            });
+            hrHubMemoryCache.salaryMonthCache[cacheKey] = salaryMonthCacheRef.current[cacheKey];
+          }
+        });
+
+        setKasbonDialog((prev) => ({ ...prev, show: false }));
+        setKasbonAdjustMode('direct');
+        setKasbonAdjustAmount('');
       } else {
         alert(res?.message || "Gagal menyimpan kasbon");
       }
@@ -633,7 +726,18 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
   };
 
   const handleKasbonDelete = async (kasbonItem: any) => {
-    if (!confirm(`Hapus kasbon "${kasbonItem.item}" senilai Rp ${parseFloat(kasbonItem.nominal).toLocaleString('id-ID')}?`)) return;
+    if (!kasbonItem) return;
+    if (!confirm(`Hapus kasbon "${kasbonItem.item}" senilai Rp ${parseFloat(kasbonItem.nominal || 0).toLocaleString('id-ID')}?`)) return;
+
+    const activePeriod =
+      selectedSalaryStat?.month ||
+      selectedSalaryStat?.periode ||
+      selectedSalaryStat?.sourceMonth ||
+      Array.from(filterMonths)[0] ||
+      new Date().toISOString().slice(0, 7);
+    const normalizedTanggal =
+      parseSheetDate(kasbonItem.tanggal, activePeriod) ||
+      String(kasbonItem.tanggal || `${activePeriod}-01`);
 
     try {
       setIsSyncing(true);
@@ -642,7 +746,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       const res = await api.deleteKasbon({
         email: targetEmail,
         nama: targetNama,
-        tanggal: kasbonItem.tanggal,
+        tanggal: normalizedTanggal,
         item: kasbonItem.item,
         nominal: kasbonItem.nominal
       });
@@ -651,20 +755,45 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
         const targetEmailLow = targetEmail.toLowerCase().trim();
         const targetNamaLow = targetNama.toLowerCase().trim();
 
-        setSelectedSalaryStat((prev: any) => {
-          if (!prev) return prev;
-          const oldList = Array.isArray(prev.kasbon_list) ? prev.kasbon_list : [];
-          const nextList = oldList.filter(
-            (it: any) => !(it.item === kasbonItem.item && Number(it.nominal) === Number(kasbonItem.nominal) && it.tanggal === kasbonItem.tanggal)
-          );
+        const removeKasbonFromList = (oldListRaw: any[]) => {
+          const oldList = Array.isArray(oldListRaw) ? [...oldListRaw] : [];
+          let removedOne = false;
+          return oldList.filter((it: any) => {
+            if (removedOne) return true;
+            const itDate = parseSheetDate(it.tanggal, activePeriod) || String(it.tanggal || '');
+            const itItem = String(it.item || it.keterangan || '').toLowerCase().trim();
+            const targetItem = String(kasbonItem.item || kasbonItem.keterangan || '').toLowerCase().trim();
+            const isMatch =
+              it === kasbonItem ||
+              (itItem === targetItem &&
+                Math.abs((Number(it.nominal) || 0) - (Number(kasbonItem.nominal) || 0)) < 1 &&
+                (!itDate || !normalizedTanggal || itDate === normalizedTanggal));
+            if (isMatch) {
+              removedOne = true;
+              return false;
+            }
+            return true;
+          });
+        };
+
+        const updateEmpAfterDelete = (row: any) => {
+          const nextList = removeKasbonFromList(row.kasbon_list);
           const newTotalKasbon = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
-          const diff = newTotalKasbon - (Number(prev.total_kasbon) || 0);
+          const diff = newTotalKasbon - (Number(row.total_kasbon) || 0);
           return {
-            ...prev,
+            ...row,
             kasbon_list: nextList,
             total_kasbon: newTotalKasbon,
-            sisa_gaji: (Number(prev.sisa_gaji) || 0) - diff
+            sisa_gaji:
+              typeof row.gaji_aktual === 'number'
+                ? Math.round(row.gaji_aktual - newTotalKasbon)
+                : (Number(row.sisa_gaji) || 0) - diff
           };
+        };
+
+        setSelectedSalaryStat((prev: any) => {
+          if (!prev) return prev;
+          return updateEmpAfterDelete(prev);
         });
 
         setSalaryDetails((prev) => {
@@ -673,25 +802,26 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             const sNama = (s.nama || s.Nama || '').toLowerCase().trim();
             const isSameUser = (targetEmailLow && sEmail === targetEmailLow) || (targetNamaLow && sNama === targetNamaLow);
             if (!isSameUser) return s;
-            const oldList = Array.isArray(s.kasbon_list) ? s.kasbon_list : [];
-            const nextList = oldList.filter(
-              (it: any) => !(it.item === kasbonItem.item && Number(it.nominal) === Number(kasbonItem.nominal) && it.tanggal === kasbonItem.tanggal)
-            );
-            const newTotalKasbon = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
-            const diff = newTotalKasbon - (Number(s.total_kasbon) || 0);
-            return {
-              ...s,
-              kasbon_list: nextList,
-              total_kasbon: newTotalKasbon,
-              sisa_gaji: (Number(s.sisa_gaji) || 0) - diff
-            };
+            return updateEmpAfterDelete(s);
           });
           hrHubMemoryCache.salaryDetails = next;
           safeSetItem('glow_salary_details_cache', JSON.stringify(next));
           return next;
         });
 
-        forceRefreshAllSalaryAndHistory();
+        Object.keys(salaryMonthCacheRef.current || {}).forEach((cacheKey) => {
+          const arr = salaryMonthCacheRef.current[cacheKey];
+          if (Array.isArray(arr)) {
+            salaryMonthCacheRef.current[cacheKey] = arr.map((s: any) => {
+              const sEmail = (s.email || s.Email || '').toLowerCase().trim();
+              const sNama = (s.nama || s.Nama || '').toLowerCase().trim();
+              const isSameUser = (targetEmailLow && sEmail === targetEmailLow) || (targetNamaLow && sNama === targetNamaLow);
+              if (!isSameUser) return s;
+              return updateEmpAfterDelete(s);
+            });
+            hrHubMemoryCache.salaryMonthCache[cacheKey] = salaryMonthCacheRef.current[cacheKey];
+          }
+        });
       } else {
         alert(res?.message || "Gagal menghapus kasbon");
       }
@@ -699,6 +829,139 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       alert("Terjadi kesalahan: " + err.message);
     } finally {
       setIsSyncing(false);
+    }
+  };
+
+  const handleBulkKasbonSubmit = async () => {
+    const cleanItem = bulkKasbonDialog.item.trim();
+    if (!cleanItem) {
+      alert("Harap isi keterangan kasbon (contoh: warna / smoothing).");
+      return;
+    }
+    const selectedKeys = Object.keys(bulkKasbonDialog.selectedMap);
+    if (selectedKeys.length === 0) {
+      alert("Harap centang minimal 1 karyawan.");
+      return;
+    }
+
+    const activePeriod = Array.from(filterMonths)[0] || new Date().toISOString().slice(0, 7);
+    const normalizedTanggal =
+      parseSheetDate(bulkKasbonDialog.tanggal, activePeriod) ||
+      bulkKasbonDialog.tanggal ||
+      `${activePeriod}-01`;
+    const targetPeriod = normalizedTanggal.slice(0, 7) || activePeriod;
+
+    // Kumpulkan daftar karyawan dari gajiStats atau employeeData
+    const candidateMap = new Map<string, { email: string; nama: string }>();
+    dashboardData.gajiStats.forEach((g: any) => {
+      const k = (g.email || g.nama || '').toLowerCase().trim();
+      if (k) candidateMap.set(k, { email: g.email || '', nama: g.nama || '' });
+    });
+    employeeData.forEach((e: any) => {
+      const email = e.Email || e.email || '';
+      const nama = e.Nama || e.nama || '';
+      const k = (email || nama).toLowerCase().trim();
+      if (k && !candidateMap.has(k)) {
+        candidateMap.set(k, { email, nama });
+      }
+    });
+
+    const entries: Array<{ email: string; nama: string; nominal: number; item: string; tanggal: string }> = [];
+    for (const key of selectedKeys) {
+      const empInfo = candidateMap.get(key);
+      const nom = Number(String(bulkKasbonDialog.selectedMap[key] || bulkKasbonDialog.defaultNominal || 0).replace(/[^\d]/g, '')) || 0;
+      if (empInfo && nom > 0) {
+        entries.push({
+          email: empInfo.email,
+          nama: empInfo.nama,
+          nominal: nom,
+          item: cleanItem,
+          tanggal: normalizedTanggal
+        });
+      }
+    }
+
+    if (entries.length === 0) {
+      alert("Nominal kasbon harus lebih dari 0.");
+      return;
+    }
+
+    try {
+      setIsSubmittingKasbon(true);
+      const res = await api.submitKasbonBatch({
+        tanggal: normalizedTanggal,
+        item: cleanItem,
+        entries
+      });
+
+      if (res && res.status === 'sukses') {
+        const entryByEmail = new Map<string, { nominal: number; item: string; tanggal: string }>();
+        const entryByNama = new Map<string, { nominal: number; item: string; tanggal: string }>();
+        entries.forEach((en) => {
+          if (en.email) entryByEmail.set(en.email.toLowerCase().trim(), en);
+          if (en.nama) entryByNama.set(en.nama.toLowerCase().trim(), en);
+        });
+
+        const applyBulkToRow = (row: any) => {
+          const rowPer = row.month || row.periode || row.sourceMonth || activePeriod;
+          if (rowPer && rowPer !== targetPeriod) return row;
+          const rEmail = (row.email || row.Email || '').toLowerCase().trim();
+          const rNama = (row.nama || row.Nama || '').toLowerCase().trim();
+          const matchedEntry = (rEmail && entryByEmail.get(rEmail)) || (rNama && entryByNama.get(rNama));
+          if (!matchedEntry) return row;
+
+          const oldList = Array.isArray(row.kasbon_list) ? [...row.kasbon_list] : [];
+          const nextList = [
+            ...oldList,
+            {
+              item: matchedEntry.item,
+              keterangan: matchedEntry.item,
+              nominal: matchedEntry.nominal,
+              tanggal: matchedEntry.tanggal
+            }
+          ];
+          const newTotalKasbon = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
+          const diff = newTotalKasbon - (Number(row.total_kasbon) || 0);
+          return {
+            ...row,
+            kasbon_list: nextList,
+            total_kasbon: newTotalKasbon,
+            sisa_gaji:
+              typeof row.gaji_aktual === 'number'
+                ? Math.round(row.gaji_aktual - newTotalKasbon)
+                : (Number(row.sisa_gaji) || 0) - diff
+          };
+        };
+
+        setSelectedSalaryStat((prev: any) => (prev ? applyBulkToRow(prev) : prev));
+
+        setSalaryDetails((prev) => {
+          const next = prev.map((s: any) => applyBulkToRow(s));
+          hrHubMemoryCache.salaryDetails = next;
+          safeSetItem('glow_salary_details_cache', JSON.stringify(next));
+          return next;
+        });
+
+        Object.keys(salaryMonthCacheRef.current || {}).forEach((cacheKey) => {
+          const arr = salaryMonthCacheRef.current[cacheKey];
+          if (Array.isArray(arr)) {
+            salaryMonthCacheRef.current[cacheKey] = arr.map((s: any) => applyBulkToRow(s));
+            hrHubMemoryCache.salaryMonthCache[cacheKey] = salaryMonthCacheRef.current[cacheKey];
+          }
+        });
+
+        setBulkKasbonDialog((prev) => ({
+          ...prev,
+          show: false,
+          selectedMap: {}
+        }));
+      } else {
+        alert(res?.message || "Gagal menyimpan kasbon massal");
+      }
+    } catch (err: any) {
+      alert("Terjadi kesalahan: " + err.message);
+    } finally {
+      setIsSubmittingKasbon(false);
     }
   };
 
@@ -3418,7 +3681,27 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                <div className="flex flex-col gap-2 pl-1 mb-4">
                    <div className="flex items-center justify-between">
                        <h2 className="text-xl font-medium uppercase text-white tracking-widest">Gaji</h2>
-
+                       <button
+                         type="button"
+                         onClick={() => {
+                           const activePeriod = Array.from(filterMonths)[0] || new Date().toISOString().slice(0, 7);
+                           const todayISO = new Date().toISOString().slice(0, 10);
+                           const defaultDate = todayISO.startsWith(activePeriod) ? todayISO : `${activePeriod}-01`;
+                           setBulkKasbonDialog({
+                             show: true,
+                             tanggal: defaultDate,
+                             item: '',
+                             defaultNominal: '150000',
+                             branchFilter: selectedBranches.size === 1 ? Array.from(selectedBranches)[0] : 'All',
+                             searchQuery: '',
+                             selectedMap: {}
+                           });
+                         }}
+                         className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-[10px] font-medium uppercase tracking-widest transition-all shadow-lg shadow-emerald-500/10 active:scale-95"
+                       >
+                         <Plus size={13} />
+                         <span>Kasbon Massal</span>
+                       </button>
                    </div>
                    
                    <div className="flex items-center justify-between mt-1">
@@ -5302,53 +5585,149 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                   <div className="pt-2">
                     <div className="flex justify-between items-center mb-4 border-b border-white/5 pb-4">
                       <div className="flex items-center gap-3">
-                        <h5 className="text-sm font-medium text-white font-medium uppercase text-white/60 tracking-widest">Kasbon</h5>
-                        <button 
-                          onClick={() => setKasbonDialog({
-                            show: true,
-                            isEdit: false,
-                            data: {
-                              tanggal: new Date().toISOString().slice(0, 10),
-                              item: "",
-                              nominal: "",
-                              email: selectedSalaryStat?.email || "",
-                              nama: selectedSalaryStat?.nama || ""
-                            }
-                          })}
-                          className="p-1.5 bg-emerald-500/20 text-emerald-400 rounded-full hover:bg-emerald-500/30 transition-all border border-emerald-500/20"
+                        <h5 className="text-sm font-medium uppercase text-white/60 tracking-widest">Kasbon</h5>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const activePeriod =
+                              selectedSalaryStat?.month ||
+                              selectedSalaryStat?.periode ||
+                              selectedSalaryStat?.sourceMonth ||
+                              Array.from(filterMonths)[0] ||
+                              new Date().toISOString().slice(0, 7);
+                            const todayISO = new Date().toISOString().slice(0, 10);
+                            const defaultDate = todayISO.startsWith(activePeriod) ? todayISO : `${activePeriod}-01`;
+                            setKasbonAdjustMode('direct');
+                            setKasbonAdjustAmount('');
+                            setKasbonDialog({
+                              show: true,
+                              isEdit: false,
+                              data: {
+                                tanggal: defaultDate,
+                                item: "",
+                                nominal: "",
+                                email: selectedSalaryStat?.email || "",
+                                nama: selectedSalaryStat?.nama || ""
+                              }
+                            });
+                          }}
+                          className="flex items-center gap-1.5 px-2.5 py-1 bg-emerald-500/20 text-emerald-400 rounded-full hover:bg-emerald-500/30 transition-all border border-emerald-500/30 text-[10px] font-medium uppercase tracking-wider"
                         >
                           <Plus size={12} />
+                          <span>Tambah</span>
                         </button>
                       </div>
                       <span className="text-sm font-medium text-[#d25151] italic">-Rp {(selectedSalaryStat.total_kasbon || 0).toLocaleString('id-ID')}</span>
                     </div>
                     <div className="space-y-2">
-                        {(selectedSalaryStat.kasbon_list || []).length > 0 ? (
-                           selectedSalaryStat.kasbon_list.map((item: any, i: number) => (
-                              <button 
-                                key={i} 
-                                onClick={() => setKasbonDialog({
-                                  show: true,
-                                  isEdit: true,
-                                  data: {
-                                    tanggal: item.tanggal ? new Date(item.tanggal).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
-                                    item: item.item,
-                                    nominal: String(item.nominal),
-                                    email: selectedSalaryStat?.email || "",
-                                    nama: selectedSalaryStat?.nama || "",
-                                    oldData: item
-                                  }
-                                })}
-                                className="w-full flex justify-between items-center bg-white/5 p-3 rounded-xl group hover:bg-white/10 transition-all border border-white/5 active:scale-[0.98] text-left"
-                              >
-                                 <div className="flex flex-col">
-                                    <p className="text-[11px] font-medium text-white/90 group-hover:text-white transition-colors">{item.item}</p>
-                                    <p className="text-[8px] text-white/30 font-medium tracking-widest uppercase mt-0.5">{item.tanggal ? new Date(item.tanggal).toLocaleDateString('en-GB') : ""}</p>
-                                 </div>
-                                 <span className="text-xs font-medium text-[#fca5a5] italic tracking-tighter leading-none">-Rp {(item.nominal || 0).toLocaleString('id-ID')}</span>
-                              </button>
-                           ))
-                        ) : null}
+                      {(selectedSalaryStat.kasbon_list || []).length > 0 ? (
+                        selectedSalaryStat.kasbon_list.map((item: any, i: number) => {
+                          const activePeriod =
+                            selectedSalaryStat?.month ||
+                            selectedSalaryStat?.periode ||
+                            selectedSalaryStat?.sourceMonth ||
+                            Array.from(filterMonths)[0] ||
+                            new Date().toISOString().slice(0, 7);
+                          const safeDateISO =
+                            parseSheetDate(item.tanggal, activePeriod) ||
+                            ( new Date().toISOString().slice(0, 10).startsWith(activePeriod)
+                              ? new Date().toISOString().slice(0, 10)
+                              : `${activePeriod}-01` );
+                          const openEditKasbon = (initialMode: 'direct' | 'add' | 'subtract' = 'direct') => {
+                            setKasbonAdjustMode(initialMode);
+                            setKasbonAdjustAmount('');
+                            setKasbonDialog({
+                              show: true,
+                              isEdit: true,
+                              data: {
+                                tanggal: safeDateISO,
+                                item: item.item || item.keterangan || 'Kasbon',
+                                nominal: String(item.nominal || 0),
+                                email: selectedSalaryStat?.email || "",
+                                nama: selectedSalaryStat?.nama || "",
+                                oldData: {
+                                  ...item,
+                                  tanggal: safeDateISO,
+                                  item: item.item || item.keterangan || 'Kasbon',
+                                  nominal: Number(item.nominal || 0)
+                                }
+                              }
+                            });
+                          };
+                          return (
+                            <div
+                              key={i}
+                              onClick={() => openEditKasbon('direct')}
+                              className="w-full flex justify-between items-center bg-white/5 p-3 rounded-xl group hover:bg-white/10 transition-all border border-white/5 cursor-pointer"
+                            >
+                              <div className="flex flex-col min-w-0 pr-2">
+                                <p className="text-[11px] font-medium text-white/90 group-hover:text-white transition-colors truncate">
+                                  {item.item || item.keterangan || 'Kasbon'}
+                                </p>
+                                <p className="text-[9px] text-white/40 font-medium tracking-widest uppercase mt-0.5">
+                                  {formatIndoDateShort(safeDateISO) || safeDateISO}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="text-xs font-medium text-[#fca5a5] italic tracking-tighter leading-none mr-1">
+                                  -Rp {(Number(item.nominal) || 0).toLocaleString('id-ID')}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditKasbon('add');
+                                  }}
+                                  title="Tambah Nominal Kasbon (+)"
+                                  className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 text-[9px] font-medium transition-all"
+                                >
+                                  +Tambah
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditKasbon('subtract');
+                                  }}
+                                  title="Kurangi / Cicil Nominal Kasbon (-)"
+                                  className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-amber-300 text-[9px] font-medium transition-all"
+                                >
+                                  -Kurangi
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditKasbon('direct');
+                                  }}
+                                  title="Edit Kasbon"
+                                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 hover:text-white transition-all"
+                                >
+                                  <Pencil size={11} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleKasbonDelete({
+                                      ...item,
+                                      tanggal: safeDateISO,
+                                      item: item.item || item.keterangan || 'Kasbon',
+                                      nominal: Number(item.nominal || 0)
+                                    });
+                                  }}
+                                  title="Hapus Kasbon"
+                                  className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/25 text-red-400 transition-all"
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <p className="text-[10px] text-white/30 italic">Belum ada catatan kasbon pada periode ini.</p>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -6432,80 +6811,232 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[140] flex items-center justify-center bg-black/60 backdrop-blur-sm p-6"
+            className="fixed inset-0 z-[210] flex items-center justify-center bg-black/70 backdrop-blur-sm p-6"
             onClick={() => setKasbonDialog(prev => ({ ...prev, show: false }))}
           >
              <motion.div 
                initial={{ scale: 0.9, opacity: 0, y: 20 }}
                animate={{ scale: 1, opacity: 1, y: 0 }}
                exit={{ scale: 0.9, opacity: 0, y: 20 }}
-               className="w-full max-w-sm !bg-white/[0.03] !backdrop-blur-3xl !rounded-[24px] p-6 shadow-2xl border border-white/5"
+               className="w-full max-w-md !bg-zinc-900/95 !backdrop-blur-3xl !rounded-[28px] p-6 shadow-2xl border border-white/10"
                onClick={e => e.stopPropagation()}
              >
-                <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-6 opacity-50" />
-                <h3 className="text-white font-medium uppercase text-[8px] mb-4 tracking-[0.3em] text-center border-b border-white/10 pb-3 font-medium italic">
-                   {kasbonDialog.isEdit ? "Edit Kasbon" : "Tambah Kasbon Baru"}
+                <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-5 opacity-50" />
+                <h3 className="text-emerald-400 font-medium uppercase text-[10px] mb-1 tracking-[0.25em] text-center italic">
+                   {kasbonDialog.isEdit ? "Edit / Sesuaikan Kasbon" : "Tambah Kasbon Baru"}
                 </h3>
+                <p className="text-[11px] text-white/60 text-center mb-4 font-medium border-b border-white/10 pb-3">
+                   {kasbonDialog.data.nama || selectedSalaryStat?.nama || ""} • Periode {(kasbonDialog.data.tanggal || "").slice(0, 7)}
+                </p>
                 
                 <div className="flex flex-col gap-4">
+                   {kasbonDialog.isEdit && (
+                     <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 space-y-3">
+                       <div className="flex items-center justify-between text-[10px]">
+                         <span className="text-white/50 uppercase tracking-wider">Nominal Awal</span>
+                         <span className="text-white font-mono font-medium">
+                           Rp {(Number(kasbonDialog.data.oldData?.nominal) || 0).toLocaleString('id-ID')}
+                         </span>
+                       </div>
+
+                       <div className="grid grid-cols-3 gap-1.5 bg-black/40 p-1 rounded-xl border border-white/5">
+                         <button
+                           type="button"
+                           onClick={() => {
+                             setKasbonAdjustMode('direct');
+                             setKasbonAdjustAmount('');
+                           }}
+                           className={`py-2 px-2 rounded-lg text-[9px] font-medium uppercase tracking-wider transition-all ${
+                             kasbonAdjustMode === 'direct'
+                               ? 'bg-white/15 text-white shadow'
+                               : 'text-white/50 hover:text-white'
+                           }`}
+                         >
+                           Edit Langsung
+                         </button>
+                         <button
+                           type="button"
+                           onClick={() => {
+                             setKasbonAdjustMode('add');
+                             setKasbonAdjustAmount('');
+                             const base = Number(kasbonDialog.data.oldData?.nominal) || 0;
+                             setKasbonDialog(prev => ({ ...prev, data: { ...prev.data, nominal: String(base) } }));
+                           }}
+                           className={`py-2 px-2 rounded-lg text-[9px] font-medium uppercase tracking-wider transition-all ${
+                             kasbonAdjustMode === 'add'
+                               ? 'bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 shadow'
+                               : 'text-white/50 hover:text-emerald-300'
+                           }`}
+                         >
+                           + Tambah
+                         </button>
+                         <button
+                           type="button"
+                           onClick={() => {
+                             setKasbonAdjustMode('subtract');
+                             setKasbonAdjustAmount('');
+                             const base = Number(kasbonDialog.data.oldData?.nominal) || 0;
+                             setKasbonDialog(prev => ({ ...prev, data: { ...prev.data, nominal: String(base) } }));
+                           }}
+                           className={`py-2 px-2 rounded-lg text-[9px] font-medium uppercase tracking-wider transition-all ${
+                             kasbonAdjustMode === 'subtract'
+                               ? 'bg-amber-500/30 text-amber-300 border border-amber-500/40 shadow'
+                               : 'text-white/50 hover:text-amber-300'
+                           }`}
+                         >
+                           - Kurangi
+                         </button>
+                       </div>
+
+                       {kasbonAdjustMode !== 'direct' && (
+                         <div className="space-y-2.5 pt-1">
+                           <label className="text-[8px] font-medium uppercase tracking-[0.2em] text-white/70 block">
+                             {kasbonAdjustMode === 'add'
+                               ? 'Masukkan Nominal Tambahan Kasbon (+)'
+                               : 'Masukkan Nominal Pengurangan / Cicilan (-)'}
+                           </label>
+                           <input
+                             type="number"
+                             value={kasbonAdjustAmount}
+                             onChange={(e) => {
+                               const valStr = e.target.value;
+                               setKasbonAdjustAmount(valStr);
+                               const delta = Number(String(valStr).replace(/[^\d]/g, '')) || 0;
+                               const base = Number(kasbonDialog.data.oldData?.nominal) || 0;
+                               const nextNom =
+                                 kasbonAdjustMode === 'add' ? base + delta : Math.max(0, base - delta);
+                               setKasbonDialog(prev => ({
+                                 ...prev,
+                                 data: { ...prev.data, nominal: String(nextNom) }
+                               }));
+                             }}
+                             placeholder={kasbonAdjustMode === 'add' ? 'Contoh: 50000' : 'Contoh: 50000'}
+                             className="w-full bg-black/40 border border-white/20 rounded-xl py-2.5 px-3.5 text-sm font-mono text-white outline-none focus:border-emerald-500/50 transition-all"
+                           />
+                           <div className="flex flex-wrap gap-1.5">
+                             {[25000, 50000, 100000, 150000, 200000].map((chip) => (
+                               <button
+                                 key={chip}
+                                 type="button"
+                                 onClick={() => {
+                                   const currentDelta = Number(String(kasbonAdjustAmount).replace(/[^\d]/g, '')) || 0;
+                                   const nextDelta = currentDelta + chip;
+                                   setKasbonAdjustAmount(String(nextDelta));
+                                   const base = Number(kasbonDialog.data.oldData?.nominal) || 0;
+                                   const nextNom =
+                                     kasbonAdjustMode === 'add'
+                                       ? base + nextDelta
+                                       : Math.max(0, base - nextDelta);
+                                   setKasbonDialog(prev => ({
+                                     ...prev,
+                                     data: { ...prev.data, nominal: String(nextNom) }
+                                   }));
+                                 }}
+                                 className={`px-2.5 py-1 rounded-lg text-[9px] font-mono font-medium border transition-all ${
+                                   kasbonAdjustMode === 'add'
+                                     ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
+                                     : 'bg-amber-500/15 border-amber-500/30 text-amber-300 hover:bg-amber-500/25'
+                                 }`}
+                               >
+                                 {kasbonAdjustMode === 'add' ? '+' : '-'}
+                                 {(chip / 1000).toLocaleString('id-ID')}rb
+                               </button>
+                             ))}
+                           </div>
+                           <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                             <span className="text-white/60">Total Kasbon Baru:</span>
+                             <span className="font-mono font-semibold text-emerald-400">
+                               Rp {(Number(kasbonDialog.data.nominal) || 0).toLocaleString('id-ID')}
+                             </span>
+                           </div>
+                         </div>
+                       )}
+                     </div>
+                   )}
+
                    <div className="flex flex-col gap-1.5">
-                      <label className="text-[7px] font-medium text-emerald-400 uppercase tracking-[0.3em] ml-1">Keterangan / Uraian</label>
+                      <label className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.25em] ml-1">Keterangan / Uraian</label>
                       <input 
                         type="text" 
                         value={kasbonDialog.data.item}
                         onChange={(e) => setKasbonDialog(prev => ({ ...prev, data: { ...prev.data, item: e.target.value } }))}
-                        placeholder="Contoh: Kasbon perbaikan motor"
-                        className="bg-white/10 border border-white/20 rounded-xl py-3 px-4 text-xs font-medium text-white outline-none focus:border-emerald-500/50 transition-all font-medium italic"
+                        placeholder="Contoh: Kasbon perbaikan motor / warna"
+                        className="bg-white/10 border border-white/20 rounded-xl py-3 px-4 text-xs font-medium text-white outline-none focus:border-emerald-500/50 transition-all"
                       />
                    </div>
 
                    <div className="flex flex-col gap-1.5">
-                      <label className="text-[7px] font-medium text-emerald-400 uppercase tracking-[0.3em] ml-1">Nominal (Rp)</label>
+                      <label className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.25em] ml-1">
+                        {kasbonDialog.isEdit ? "Nominal Akhir Kasbon (Rp)" : "Nominal Kasbon (Rp)"}
+                      </label>
                       <input 
                         type="number" 
                         value={kasbonDialog.data.nominal}
-                        onChange={(e) => setKasbonDialog(prev => ({ ...prev, data: { ...prev.data, nominal: e.target.value } }))}
-                        placeholder="Masukkan nominal"
-                        className="bg-white/10 border border-white/20 rounded-xl py-3 px-4 text-sm font-mono text-white outline-none focus:border-emerald-500/50 transition-all font-medium italic"
+                        onChange={(e) => {
+                          setKasbonAdjustMode('direct');
+                          setKasbonDialog(prev => ({ ...prev, data: { ...prev.data, nominal: e.target.value } }));
+                        }}
+                        placeholder="Masukkan nominal (contoh: 150000)"
+                        className="bg-white/10 border border-white/20 rounded-xl py-3 px-4 text-sm font-mono text-white outline-none focus:border-emerald-500/50 transition-all"
                       />
+                      {!kasbonDialog.isEdit && (
+                        <div className="flex flex-wrap gap-1.5 mt-1">
+                          {[50000, 100000, 150000, 200000, 300000, 500000].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() =>
+                                setKasbonDialog(prev => ({
+                                  ...prev,
+                                  data: { ...prev.data, nominal: String(preset) }
+                                }))
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-500/30 text-[9px] font-mono text-white/70 hover:text-emerald-300 transition-all"
+                            >
+                              Rp {(preset / 1000).toLocaleString('id-ID')}rb
+                            </button>
+                          ))}
+                        </div>
+                      )}
                    </div>
 
                    <div className="flex flex-col gap-1.5">
-                      <label className="text-[7px] font-medium text-emerald-400 uppercase tracking-[0.3em] ml-1">Tanggal</label>
+                      <label className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.25em] ml-1">Tanggal Kasbon</label>
                       <input 
                         type="date" 
                         value={kasbonDialog.data.tanggal}
                         onChange={(e) => setKasbonDialog(prev => ({ ...prev, data: { ...prev.data, tanggal: e.target.value } }))}
-                        className="bg-white/10 border border-white/20 rounded-xl py-3 px-4 text-xs font-medium text-white outline-none focus:border-emerald-500/50 transition-all font-medium italic"
+                        className="bg-white/10 border border-white/20 rounded-xl py-3 px-4 text-xs font-medium text-white outline-none focus:border-emerald-500/50 transition-all"
                       />
                    </div>
 
                    <div className="flex flex-col gap-2 mt-2">
                       <div className="flex items-center gap-3">
                         <button 
+                          type="button"
                           onClick={() => setKasbonDialog(prev => ({ ...prev, show: false }))}
-                          className="flex-1 py-3 text-[9px] font-medium uppercase tracking-widest text-white/40 hover:text-white transition-all bg-white/5 rounded-xl border border-white/10 font-medium italic"
+                          className="flex-1 py-3 text-[10px] font-medium uppercase tracking-widest text-white/60 hover:text-white transition-all bg-white/5 rounded-xl border border-white/10"
                         >
                           Batal
                         </button>
                         <button 
+                          type="button"
                           onClick={handleKasbonSubmit}
                           disabled={isSubmittingKasbon}
-                          className="flex-[2] py-3 text-[9px] font-medium uppercase tracking-widest text-zinc-900 bg-emerald-400 hover:bg-emerald-300 transition-all rounded-xl shadow-lg shadow-emerald-500/20 disabled:opacity-50 font-medium italic"
+                          className="flex-[2] py-3 text-[10px] font-medium uppercase tracking-widest text-zinc-950 bg-emerald-400 hover:bg-emerald-300 transition-all rounded-xl shadow-lg shadow-emerald-500/20 disabled:opacity-50"
                         >
-                          {isSubmittingKasbon ? "Proses..." : (kasbonDialog.isEdit ? "Update" : "Simpan")}
+                          {isSubmittingKasbon ? "Menyimpan..." : (kasbonDialog.isEdit ? "Simpan Perubahan" : "Simpan Kasbon")}
                         </button>
                       </div>
                       
                       {kasbonDialog.isEdit && (
                         <button 
+                          type="button"
                           onClick={() => {
-                             if(confirm("Hapus kasbon ini?")) {
-                               handleKasbonDelete(kasbonDialog.data.oldData);
-                               setKasbonDialog(prev => ({ ...prev, show: false }));
-                             }
+                             handleKasbonDelete(kasbonDialog.data.oldData);
+                             setKasbonDialog(prev => ({ ...prev, show: false }));
                           }}
-                          className="w-full py-2.5 text-[8px] font-medium uppercase tracking-[0.2em] text-red-500 hover:text-red-400 transition-all border border-red-500/20 rounded-xl mt-1 font-medium italic bg-red-500/5"
+                          className="w-full py-2.5 text-[9px] font-medium uppercase tracking-[0.2em] text-red-400 hover:text-red-300 transition-all border border-red-500/25 rounded-xl mt-1 bg-red-500/10 hover:bg-red-500/20"
                         >
                           Hapus Kasbon Ini
                         </button>
@@ -6515,6 +7046,356 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
              </motion.div>
           </motion.div>
         )}
+      </AnimatePresence>
+
+      {/* KASBON MASSAL (BANYAK KARYAWAN SEKALIGUS) MODAL */}
+      <AnimatePresence>
+        {bulkKasbonDialog.show && (() => {
+          const allCandidates = dashboardData.gajiStats.map((g: any) => ({
+            key: (g.email || g.nama || '').toLowerCase().trim(),
+            email: g.email || '',
+            nama: g.nama || '',
+            cabang: g.cabang || '-',
+            total_kasbon: Number(g.total_kasbon) || 0
+          })).filter((c: any) => c.key && c.nama);
+
+          const filteredCandidates = allCandidates.filter((c: any) => {
+            const matchBranch =
+              bulkKasbonDialog.branchFilter === 'All' ||
+              (c.cabang || '').toLowerCase() === bulkKasbonDialog.branchFilter.toLowerCase();
+            const q = bulkKasbonDialog.searchQuery.toLowerCase().trim();
+            const matchSearch = !q || c.nama.toLowerCase().includes(q) || c.cabang.toLowerCase().includes(q);
+            return matchBranch && matchSearch;
+          });
+
+          const selectedKeys = Object.keys(bulkKasbonDialog.selectedMap);
+          const totalSelectedRp = selectedKeys.reduce(
+            (sum, k) => sum + (Number(String(bulkKasbonDialog.selectedMap[k] || 0).replace(/[^\d]/g, '')) || 0),
+            0
+          );
+
+          return (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-[215] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 sm:p-6"
+              onClick={() => setBulkKasbonDialog((prev) => ({ ...prev, show: false }))}
+            >
+              <motion.div
+                initial={{ scale: 0.92, opacity: 0, y: 20 }}
+                animate={{ scale: 1, opacity: 1, y: 0 }}
+                exit={{ scale: 0.92, opacity: 0, y: 20 }}
+                className="w-full max-w-lg max-h-[90vh] flex flex-col !bg-zinc-900/95 !backdrop-blur-3xl !rounded-[28px] p-5 sm:p-6 shadow-2xl border border-emerald-500/20"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-4 opacity-50 shrink-0" />
+                <div className="flex items-center justify-between border-b border-white/10 pb-3 mb-4 shrink-0">
+                  <div>
+                    <h3 className="text-emerald-400 font-medium uppercase text-[11px] tracking-[0.22em] italic">
+                      Input Kasbon Massal
+                    </h3>
+                    <p className="text-[10px] text-white/50 mt-0.5">
+                      Tambahkan kasbon untuk banyak karyawan sekaligus • Periode {(bulkKasbonDialog.tanggal || '').slice(0, 7)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBulkKasbonDialog((prev) => ({ ...prev, show: false }))}
+                    className="p-1.5 rounded-full bg-white/5 hover:bg-white/10 text-white/60 hover:text-white"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                {/* FORM PENGATURAN UMUM (TANGGAL, KETERANGAN, NOMINAL DEFAULT) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3 shrink-0">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.2em] ml-1">
+                      Tanggal Kasbon
+                    </label>
+                    <input
+                      type="date"
+                      value={bulkKasbonDialog.tanggal}
+                      onChange={(e) =>
+                        setBulkKasbonDialog((prev) => ({ ...prev, tanggal: e.target.value }))
+                      }
+                      className="bg-white/10 border border-white/20 rounded-xl py-2.5 px-3 text-xs font-medium text-white outline-none focus:border-emerald-500/50"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.2em] ml-1">
+                      Nominal Default / Orang (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      value={bulkKasbonDialog.defaultNominal}
+                      onChange={(e) => {
+                        const nextDef = e.target.value;
+                        setBulkKasbonDialog((prev) => {
+                          const updatedMap: Record<string, string> = {};
+                          Object.keys(prev.selectedMap).forEach((k) => {
+                            updatedMap[k] =
+                              prev.selectedMap[k] === prev.defaultNominal ? nextDef : prev.selectedMap[k];
+                          });
+                          return {
+                            ...prev,
+                            defaultNominal: nextDef,
+                            selectedMap: updatedMap
+                          };
+                        });
+                      }}
+                      placeholder="150000"
+                      className="bg-white/10 border border-white/20 rounded-xl py-2.5 px-3 text-xs font-mono text-white outline-none focus:border-emerald-500/50"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5 mb-3 shrink-0">
+                  <label className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.2em] ml-1">
+                    Keterangan / Uraian Kasbon
+                  </label>
+                  <input
+                    type="text"
+                    value={bulkKasbonDialog.item}
+                    onChange={(e) =>
+                      setBulkKasbonDialog((prev) => ({ ...prev, item: e.target.value }))
+                    }
+                    placeholder="Contoh: warna / smoothing / kasbon"
+                    className="bg-white/10 border border-white/20 rounded-xl py-2.5 px-3.5 text-xs font-medium text-white outline-none focus:border-emerald-500/50"
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                    {['warna', 'smoothing', 'produk', 'pinjaman'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() =>
+                          setBulkKasbonDialog((prev) => ({ ...prev, item: preset }))
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-[9px] font-medium border transition-all ${
+                          bulkKasbonDialog.item.toLowerCase() === preset
+                            ? 'bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
+                            : 'bg-white/5 border-white/10 text-white/60 hover:text-white'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                    <span className="text-white/20 text-[9px] mx-0.5">|</span>
+                    {[100000, 150000, 200000].map((nomPreset) => (
+                      <button
+                        key={nomPreset}
+                        type="button"
+                        onClick={() =>
+                          setBulkKasbonDialog((prev) => {
+                            const nextDef = String(nomPreset);
+                            const updatedMap: Record<string, string> = {};
+                            Object.keys(prev.selectedMap).forEach((k) => {
+                              updatedMap[k] = nextDef;
+                            });
+                            return {
+                              ...prev,
+                              defaultNominal: nextDef,
+                              selectedMap: updatedMap
+                            };
+                          })
+                        }
+                        className={`px-2 py-1 rounded-lg text-[9px] font-mono border transition-all ${
+                          Number(bulkKasbonDialog.defaultNominal) === nomPreset
+                            ? 'bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
+                            : 'bg-white/5 border-white/10 text-white/60 hover:text-white'
+                        }`}
+                      >
+                        Rp {(nomPreset / 1000).toLocaleString('id-ID')}rb
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* FILTER CABANG, PENCARIAN & PILIH SEMUA */}
+                <div className="space-y-2 mb-2.5 shrink-0">
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                    {['All', ...Array.from(new Set(allCandidates.map((c: any) => c.cabang).filter(Boolean)))].map((br: any) => (
+                      <button
+                        key={br}
+                        type="button"
+                        onClick={() =>
+                          setBulkKasbonDialog((prev) => ({ ...prev, branchFilter: br }))
+                        }
+                        className={`px-2.5 py-1 rounded-full text-[9px] font-medium uppercase tracking-wider shrink-0 border transition-all ${
+                          bulkKasbonDialog.branchFilter === br
+                            ? 'bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
+                            : 'bg-white/5 border-white/10 text-white/50 hover:text-white'
+                        }`}
+                      >
+                        {br === 'All' ? 'Semua Cabang' : br}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search size={12} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/40" />
+                      <input
+                        type="text"
+                        value={bulkKasbonDialog.searchQuery}
+                        onChange={(e) =>
+                          setBulkKasbonDialog((prev) => ({ ...prev, searchQuery: e.target.value }))
+                        }
+                        placeholder="Cari nama karyawan..."
+                        className="w-full bg-white/5 border border-white/10 rounded-xl py-2 pl-8 pr-3 text-[11px] text-white outline-none focus:border-emerald-500/40"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkKasbonDialog((prev) => {
+                          const nextMap = { ...prev.selectedMap };
+                          filteredCandidates.forEach((c: any) => {
+                            if (!nextMap[c.key]) {
+                              nextMap[c.key] = prev.defaultNominal || '150000';
+                            }
+                          });
+                          return { ...prev, selectedMap: nextMap };
+                        });
+                      }}
+                      className="px-2.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[9px] font-medium uppercase tracking-wider shrink-0"
+                    >
+                      Pilih Semua ({filteredCandidates.length})
+                    </button>
+                    {selectedKeys.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBulkKasbonDialog((prev) => ({ ...prev, selectedMap: {} }))
+                        }
+                        className="px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/60 text-[9px] font-medium uppercase tracking-wider shrink-0"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* DAFTAR CHECKLIST KARYAWAN */}
+                <div className="flex-1 min-h-[180px] max-h-[300px] overflow-y-auto space-y-1.5 pr-1 border-y border-white/10 py-2.5">
+                  {filteredCandidates.length > 0 ? (
+                    filteredCandidates.map((emp: any) => {
+                      const isChecked = Object.prototype.hasOwnProperty.call(
+                        bulkKasbonDialog.selectedMap,
+                        emp.key
+                      );
+                      const empNominal =
+                        bulkKasbonDialog.selectedMap[emp.key] ?? bulkKasbonDialog.defaultNominal;
+                      return (
+                        <div
+                          key={emp.key}
+                          onClick={() => {
+                            setBulkKasbonDialog((prev) => {
+                              const nextMap = { ...prev.selectedMap };
+                              if (Object.prototype.hasOwnProperty.call(nextMap, emp.key)) {
+                                delete nextMap[emp.key];
+                              } else {
+                                nextMap[emp.key] = prev.defaultNominal || '150000';
+                              }
+                              return { ...prev, selectedMap: nextMap };
+                            });
+                          }}
+                          className={`flex items-center justify-between p-2.5 rounded-xl border transition-all cursor-pointer ${
+                            isChecked
+                              ? 'bg-emerald-500/15 border-emerald-500/40'
+                              : 'bg-white/[0.03] border-white/5 hover:bg-white/[0.07]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 pr-2">
+                            <div
+                              className={`w-4 h-4 rounded-md flex items-center justify-center border transition-all shrink-0 ${
+                                isChecked
+                                  ? 'bg-emerald-400 border-emerald-400 text-zinc-950'
+                                  : 'border-white/30 bg-white/5'
+                              }`}
+                            >
+                              {isChecked && <CheckCircle2 size={11} />}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-white truncate">{emp.nama}</p>
+                              <p className="text-[9px] text-white/40 uppercase tracking-wider">
+                                {emp.cabang}
+                                {emp.total_kasbon > 0
+                                  ? ` • Kasbon bln ini: Rp ${emp.total_kasbon.toLocaleString('id-ID')}`
+                                  : ''}
+                              </p>
+                            </div>
+                          </div>
+
+                          {isChecked && (
+                            <div
+                              className="flex items-center gap-1 shrink-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <span className="text-[10px] text-emerald-300 font-mono">Rp</span>
+                              <input
+                                type="number"
+                                value={empNominal}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setBulkKasbonDialog((prev) => ({
+                                    ...prev,
+                                    selectedMap: {
+                                      ...prev.selectedMap,
+                                      [emp.key]: val
+                                    }
+                                  }));
+                                }}
+                                className="w-24 bg-black/50 border border-emerald-500/40 rounded-lg py-1 px-2 text-xs font-mono text-white text-right outline-none focus:border-emerald-400"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <p className="text-center text-xs text-white/40 py-8 italic">
+                      Tidak ada karyawan ditemukan.
+                    </p>
+                  )}
+                </div>
+
+                {/* FOOTER RINGKASAN & TOMBOL SIMPAN */}
+                <div className="pt-3 mt-1 shrink-0 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs px-1">
+                    <span className="text-white/60">
+                      Terpilih: <strong className="text-white">{selectedKeys.length} Karyawan</strong>
+                    </span>
+                    <span className="font-mono text-emerald-400 font-medium">
+                      Total: Rp {totalSelectedRp.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setBulkKasbonDialog((prev) => ({ ...prev, show: false }))}
+                      className="flex-1 py-3 text-[10px] font-medium uppercase tracking-widest text-white/60 hover:text-white transition-all bg-white/5 rounded-xl border border-white/10"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBulkKasbonSubmit}
+                      disabled={isSubmittingKasbon || selectedKeys.length === 0}
+                      className="flex-[2] py-3 text-[10px] font-medium uppercase tracking-widest text-zinc-950 bg-emerald-400 hover:bg-emerald-300 transition-all rounded-xl shadow-lg shadow-emerald-500/20 disabled:opacity-40"
+                    >
+                      {isSubmittingKasbon
+                        ? 'Menyimpan...'
+                        : `Simpan Semua (${selectedKeys.length} Orang)`}
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
       </AnimatePresence>
 
       {/* IZIN / SAKIT MODAL */}

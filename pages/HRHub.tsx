@@ -2158,7 +2158,362 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
     return map;
   }, [attendanceData]);
 
-  // Helper for consistent stats calculation
+  const normalizeKlutoBranchName = (rawVal: any): string => {
+    if (!rawVal) return '';
+    const cleaned = String(rawVal)
+      .replace(/^Flow\s*-\s*/i, '')
+      .replace(/^Flow\s+Salon\s*-?\s*/i, '')
+      .trim();
+    if (
+      !cleaned ||
+      cleaned === '-' ||
+      /^utama$/i.test(cleaned) ||
+      /^flow\s*salon$/i.test(cleaned) ||
+      /^flow\s*pusat$/i.test(cleaned) ||
+      /^semua$/i.test(cleaned)
+    ) {
+      return '';
+    }
+    if (/^cilegon$/i.test(cleaned) || /^pagebangan$/i.test(cleaned)) return 'Pagebangan';
+    if (/^cibeber$/i.test(cleaned)) return 'Cibeber';
+    if (/^serang$/i.test(cleaned)) return 'Serang';
+    return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+  };
+
+  const klutoBranchDirectory = useMemo(() => {
+    // 1. Daftar Cabang Resmi HANYA dari POS Kluto (Pagebangan, Cibeber, Serang + cabang baru Kluto jika ada)
+    // Lokasi GPS kegiatan luar (BMW, Yukata Suite, Trembesi, Flow Mall Area, dll.) TIDAK dimasukkan ke sini.
+    const officialBranchSet = new Set<string>(['Pagebangan', 'Cibeber', 'Serang']);
+
+    const allSalaryRows: any[] = [...salaryDetails];
+    Object.values(salaryMonthCacheRef.current || {}).forEach((monthArr) => {
+      if (Array.isArray(monthArr)) {
+        monthArr.forEach((row) => allSalaryRows.push(row));
+      }
+    });
+
+    allSalaryRows.forEach((s: any) => {
+      if (!s) return;
+      const ikList = Array.isArray(s.import_komisi) ? s.import_komisi : [];
+      ikList.forEach((ik: any) => {
+        const br = normalizeKlutoBranchName(ik.cabang || ik.Cabang);
+        if (br) officialBranchSet.add(br);
+      });
+      const tpList = Array.isArray(s.transaksi_prod || s.transaksiProd)
+        ? s.transaksi_prod || s.transaksiProd
+        : [];
+      tpList.forEach((tp: any) => {
+        const br = normalizeKlutoBranchName(tp.cabang || tp.Cabang);
+        if (br) officialBranchSet.add(br);
+      });
+    });
+
+    const isOfficialBranch = (rawVal: any): boolean => {
+      const br = normalizeKlutoBranchName(rawVal);
+      return Boolean(br && officialBranchSet.has(br));
+    };
+
+    // 2. Hitung bobot kehadiran & transaksi Kluto per karyawan per bulan (dan sepanjang waktu) HANYA pada cabang resmi Kluto
+    const empMonthBranchWeights = new Map<string, Map<string, number>>();
+    const empPeriodBranchWeights = new Map<string, Map<string, number>>();
+    const empAllTimeBranchWeights = new Map<string, Map<string, number>>();
+    // Map tanggal spesifik -> cabang resmi tempat karyawan absen pada tanggal tersebut
+    const empDateOfficialBranch = new Map<string, string>();
+
+    const addMapWeight = (map: Map<string, Map<string, number>>, key: string, branch: string, w: number) => {
+      if (!key || !branch || !officialBranchSet.has(branch)) return;
+      let bMap = map.get(key);
+      if (!bMap) {
+        bMap = new Map<string, number>();
+        map.set(key, bMap);
+      }
+      bMap.set(branch, (bMap.get(branch) || 0) + w);
+    };
+
+    const recordWeight = (nKey: string, eKey: string, monthStr: string, branch: string, w: number) => {
+      if (!branch || !officialBranchSet.has(branch)) return;
+      const inPeriod = !monthStr || filterMonths.has(monthStr);
+      if (nKey) {
+        if (monthStr) addMapWeight(empMonthBranchWeights, `n:${nKey}__${monthStr}`, branch, w);
+        if (inPeriod) addMapWeight(empPeriodBranchWeights, `n:${nKey}`, branch, w);
+        addMapWeight(empAllTimeBranchWeights, `n:${nKey}`, branch, w);
+      }
+      if (eKey) {
+        if (monthStr) addMapWeight(empMonthBranchWeights, `e:${eKey}__${monthStr}`, branch, w);
+        if (inPeriod) addMapWeight(empPeriodBranchWeights, `e:${eKey}`, branch, w);
+        addMapWeight(empAllTimeBranchWeights, `e:${eKey}`, branch, w);
+      }
+    };
+
+    // Prioritas utama penentu cabang induk karyawan di suatu bulan: frekuensi absen hadir di cabang resmi Kluto
+    const seenAttDay = new Set<string>();
+    attendanceData.forEach((att: any) => {
+      if (!att) return;
+      const jenis = String(att.Jenis || att.jenis || '').toLowerCase().trim();
+      if (jenis && jenis !== 'masuk') return;
+      const br = normalizeKlutoBranchName(att.Cabang || att.cabang);
+      if (!br || !officialBranchSet.has(br)) return;
+      const nKey = String(att.Nama || att.nama || '').toLowerCase().trim();
+      const eKey = String(att.email || att.Email || '').toLowerCase().trim();
+      const dateStr = String(att.Tanggal || '').trim();
+      const monthStr = dateStr.slice(0, 7);
+      if (!nKey && !eKey) return;
+
+      const dedupKey = `${nKey || eKey}__${dateStr}`;
+      if (dateStr && seenAttDay.has(dedupKey)) return;
+      if (dateStr) {
+        seenAttDay.add(dedupKey);
+        if (nKey) empDateOfficialBranch.set(`n:${nKey}__${dateStr}`, br);
+        if (eKey) empDateOfficialBranch.set(`e:${eKey}__${dateStr}`, br);
+      }
+      // 1 hari hadir di cabang resmi = bobot 1000
+      recordWeight(nKey, eKey, monthStr, br, 1000);
+    });
+
+    // Prioritas pendukung / tie-breaker: transaksi komisi & produk di POS Kluto pada bulan tersebut
+    const seenSalaryMonth = new Set<string>();
+    allSalaryRows.forEach((s: any) => {
+      if (!s) return;
+      const nKey = String(s.nama || s.Nama || '').toLowerCase().trim();
+      const eKey = String(s.email || s.Email || '').toLowerCase().trim();
+      const sMonth = String(s.sourceMonth || s.periode || '').trim();
+      const rowDedup = `${nKey || eKey}__${sMonth}`;
+      if (sMonth && seenSalaryMonth.has(rowDedup)) return;
+      if (sMonth) seenSalaryMonth.add(rowDedup);
+
+      const ikList = Array.isArray(s.import_komisi) ? s.import_komisi : [];
+      ikList.forEach((ik: any) => {
+        const br = normalizeKlutoBranchName(ik.cabang || ik.Cabang);
+        if (br && officialBranchSet.has(br)) {
+          const rawD = String(ik.dateKey || ik.tanggal || '');
+          const mStr = /^\d{4}-\d{2}/.test(rawD) ? rawD.slice(0, 7) : sMonth;
+          const omsetBonus = Math.min(50, Number(ik.omset || ik.omzet_netto || 0) / 100000);
+          recordWeight(nKey, eKey, mStr, br, 250 + omsetBonus);
+        }
+      });
+
+      const tpList = Array.isArray(s.transaksi_prod || s.transaksiProd)
+        ? s.transaksi_prod || s.transaksiProd
+        : [];
+      tpList.forEach((tp: any) => {
+        const br = normalizeKlutoBranchName(tp.cabang || tp.Cabang);
+        if (br && officialBranchSet.has(br)) {
+          const rawD = String(tp.dateKey || tp.tanggal || '');
+          const mStr = /^\d{4}-\d{2}/.test(rawD) ? rawD.slice(0, 7) : sMonth;
+          recordWeight(nKey, eKey, mStr, br, 120);
+        }
+      });
+    });
+
+    // Fallback ringan dari sheet Karyawan jika cabangnya termasuk cabang resmi Kluto
+    employeeData.forEach((emp: any) => {
+      const br = normalizeKlutoBranchName(emp?.Cabang || emp?.cabang);
+      if (br && officialBranchSet.has(br)) {
+        const nKey = String(emp?.Nama || emp?.nama || '').toLowerCase().trim();
+        const eKey = String(emp?.Email || emp?.email || '').toLowerCase().trim();
+        if (nKey) addMapWeight(empAllTimeBranchWeights, `n:${nKey}`, br, 5);
+        if (eKey) addMapWeight(empAllTimeBranchWeights, `e:${eKey}`, br, 5);
+      }
+    });
+
+    const pickBestFromMap = (map: Map<string, Map<string, number>>, key: string): string => {
+      const bMap = map.get(key);
+      if (!bMap) return '';
+      let bestBr = '';
+      let bestW = -1;
+      bMap.forEach((w, br) => {
+        if (officialBranchSet.has(br) && w > bestW) {
+          bestW = w;
+          bestBr = br;
+        }
+      });
+      return bestBr;
+    };
+
+    const extractKeys = (empOrName: any, emailOpt?: string) => {
+      const nKey =
+        typeof empOrName === 'string'
+          ? empOrName.toLowerCase().trim()
+          : String(empOrName?.Nama || empOrName?.nama || '').toLowerCase().trim();
+      const eKey = (
+        emailOpt ||
+        (typeof empOrName === 'object' ? empOrName?.Email || empOrName?.email || '' : '')
+      )
+        .toLowerCase()
+        .trim();
+      return { nKey, eKey };
+    };
+
+    // Menentukan Cabang Induk (Dominan) karyawan pada bulan tertentu
+    const resolveEmpBranchInMonth = (empOrName: any, monthStr?: string, emailOpt?: string): string => {
+      if (!empOrName) return 'Pagebangan';
+      const { nKey, eKey } = extractKeys(empOrName, emailOpt);
+
+      if (monthStr) {
+        const inMonth =
+          (nKey && pickBestFromMap(empMonthBranchWeights, `n:${nKey}__${monthStr}`)) ||
+          (eKey && pickBestFromMap(empMonthBranchWeights, `e:${eKey}__${monthStr}`)) ||
+          '';
+        if (inMonth) return inMonth;
+      }
+
+      const inPeriod =
+        (nKey && pickBestFromMap(empPeriodBranchWeights, `n:${nKey}`)) ||
+        (eKey && pickBestFromMap(empPeriodBranchWeights, `e:${eKey}`)) ||
+        '';
+      if (inPeriod) return inPeriod;
+
+      const inAllTime =
+        (nKey && pickBestFromMap(empAllTimeBranchWeights, `n:${nKey}`)) ||
+        (eKey && pickBestFromMap(empAllTimeBranchWeights, `e:${eKey}`)) ||
+        '';
+      if (inAllTime) return inAllTime;
+
+      if (typeof empOrName === 'object') {
+        const fromObj = normalizeKlutoBranchName(empOrName.Cabang || empOrName.cabang);
+        if (fromObj && officialBranchSet.has(fromObj)) return fromObj;
+      }
+
+      const matchedEmp = nKey
+        ? employeeData.find((e) => String(e.Nama || e.nama || '').toLowerCase().trim() === nKey)
+        : null;
+      if (matchedEmp) {
+        const fromEmp = normalizeKlutoBranchName(matchedEmp.Cabang || matchedEmp.cabang);
+        if (fromEmp && officialBranchSet.has(fromEmp)) return fromEmp;
+      }
+
+      return 'Pagebangan';
+    };
+
+    const resolveEmpBranch = (empOrName: any, emailOpt?: string): string => {
+      const firstMonth = Array.from(filterMonths)[0] || '';
+      return resolveEmpBranchInMonth(empOrName, filterMonths.size === 1 ? firstMonth : undefined, emailOpt);
+    };
+
+    // Opsi 2: Jika absen di cabang resmi (Pagebangan/Cibeber/Serang), hitung apa adanya di cabang tsb.
+    // Jika absen di lokasi kegiatan luar (Yukata Suite, BMW, Trembesi, dll.) atau kosong, otomatis masuk ke Cabang Induk bulan itu.
+    const getEffectiveAttBranch = (att: any, empOrName: any, monthStr?: string, emailOpt?: string): string => {
+      const rawBr = normalizeKlutoBranchName(att?.Cabang || att?.cabang);
+      if (rawBr && officialBranchSet.has(rawBr)) {
+        return rawBr;
+      }
+      const mStr = monthStr || String(att?.Tanggal || '').slice(0, 7);
+      return resolveEmpBranchInMonth(empOrName, mStr, emailOpt);
+    };
+
+    // Menentukan cabang resmi untuk baris transaksi Kluto (import_komisi / transaksi_prod)
+    const getEffectiveKlutoTxBranch = (
+      txCabang: any,
+      dateKey: string,
+      empOrName: any,
+      monthStr?: string,
+      emailOpt?: string
+    ): string => {
+      const rawBr = normalizeKlutoBranchName(txCabang);
+      if (rawBr && officialBranchSet.has(rawBr)) {
+        return rawBr;
+      }
+      const { nKey, eKey } = extractKeys(empOrName, emailOpt);
+      if (dateKey) {
+        const fromAttDate =
+          (nKey && empDateOfficialBranch.get(`n:${nKey}__${dateKey}`)) ||
+          (eKey && empDateOfficialBranch.get(`e:${eKey}__${dateKey}`)) ||
+          '';
+        if (fromAttDate && officialBranchSet.has(fromAttDate)) return fromAttDate;
+      }
+      const mStr = monthStr || (dateKey ? dateKey.slice(0, 7) : '');
+      return resolveEmpBranchInMonth(empOrName, mStr, emailOpt);
+    };
+
+    // Daftar cabang resmi tempat karyawan benar-benar punya kehadiran / transaksi pada periode yang dipilih
+    const empActiveBranchesInPeriod = new Map<string, Set<string>>();
+    const addActiveBranch = (key: string, br: string) => {
+      if (!key || !br || !officialBranchSet.has(br)) return;
+      let s = empActiveBranchesInPeriod.get(key);
+      if (!s) {
+        s = new Set<string>();
+        empActiveBranchesInPeriod.set(key, s);
+      }
+      s.add(br);
+    };
+
+    attendanceData.forEach((att: any) => {
+      if (!att) return;
+      const jenis = String(att.Jenis || att.jenis || '').toLowerCase().trim();
+      if (jenis && jenis !== 'masuk') return;
+      const dateStr = String(att.Tanggal || '').trim();
+      const mStr = dateStr.slice(0, 7);
+      if (!mStr || !filterMonths.has(mStr)) return;
+      const nKey = String(att.Nama || att.nama || '').toLowerCase().trim();
+      const eKey = String(att.email || att.Email || '').toLowerCase().trim();
+      const effBr = getEffectiveAttBranch(att, nKey || eKey, mStr, eKey);
+      if (nKey) addActiveBranch(`n:${nKey}`, effBr);
+      if (eKey) addActiveBranch(`e:${eKey}`, effBr);
+    });
+
+    salaryDetails.forEach((s: any) => {
+      if (!s) return;
+      const sMonth = String(s.sourceMonth || s.periode || '').trim();
+      if (sMonth && !filterMonths.has(sMonth)) return;
+      const nKey = String(s.nama || s.Nama || '').toLowerCase().trim();
+      const eKey = String(s.email || s.Email || '').toLowerCase().trim();
+      const ikList = Array.isArray(s.import_komisi) ? s.import_komisi : [];
+      ikList.forEach((ik: any) => {
+        const dKey = String(ik.dateKey || ik.tanggal || '').slice(0, 10);
+        const effBr = getEffectiveKlutoTxBranch(ik.cabang || ik.Cabang, dKey, nKey || eKey, sMonth, eKey);
+        if (nKey) addActiveBranch(`n:${nKey}`, effBr);
+        if (eKey) addActiveBranch(`e:${eKey}`, effBr);
+      });
+      const tpList = Array.isArray(s.transaksi_prod || s.transaksiProd)
+        ? s.transaksi_prod || s.transaksiProd
+        : [];
+      tpList.forEach((tp: any) => {
+        const dKey = String(tp.dateKey || tp.tanggal || '').slice(0, 10);
+        const effBr = getEffectiveKlutoTxBranch(tp.cabang || tp.Cabang, dKey, nKey || eKey, sMonth, eKey);
+        if (nKey) addActiveBranch(`n:${nKey}`, effBr);
+        if (eKey) addActiveBranch(`e:${eKey}`, effBr);
+      });
+    });
+
+    const getEmpBranchesInPeriod = (empOrName: any, emailOpt?: string): Set<string> => {
+      const res = new Set<string>();
+      const { nKey, eKey } = extractKeys(empOrName, emailOpt);
+      if (nKey && empActiveBranchesInPeriod.has(`n:${nKey}`)) {
+        empActiveBranchesInPeriod.get(`n:${nKey}`)!.forEach((b) => res.add(b));
+      }
+      if (eKey && empActiveBranchesInPeriod.has(`e:${eKey}`)) {
+        empActiveBranchesInPeriod.get(`e:${eKey}`)!.forEach((b) => res.add(b));
+      }
+      if (res.size === 0) {
+        const primary = resolveEmpBranch(empOrName, emailOpt);
+        if (primary) res.add(primary);
+      }
+      return res;
+    };
+
+    const preferredOrder = ['Pagebangan', 'Cibeber', 'Serang'];
+    const allBranches = Array.from(officialBranchSet).sort((a, b) => {
+      const iA = preferredOrder.findIndex((p) => p.toLowerCase() === a.toLowerCase());
+      const iB = preferredOrder.findIndex((p) => p.toLowerCase() === b.toLowerCase());
+      if (iA !== -1 && iB !== -1) return iA - iB;
+      if (iA !== -1) return -1;
+      if (iB !== -1) return 1;
+      return a.localeCompare(b, 'id-ID');
+    });
+
+    return {
+      allBranches,
+      officialBranchSet,
+      isOfficialBranch,
+      resolveEmpBranch,
+      resolveEmpBranchInMonth,
+      getEffectiveAttBranch,
+      getEffectiveKlutoTxBranch,
+      getEmpBranchesInPeriod
+    };
+  }, [salaryDetails, employeeData, attendanceData, filterMonths, refreshKey]);
+
+  // Helper for consistent stats calculation (plus per-branch attendance breakdown for Option 2)
   const getDetailedStats = (empNama: string, monthStrings: string[]) => {
     let totalStats = {
         hadir: 0, libur: 0, elite: 0, standard: 0, warning: 0, partial: 0, 
@@ -2171,6 +2526,38 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
         liburPoints: 0,
         hariLiburCount: 0,
         hariIzinCount: 0
+    };
+
+    const byBranch: Record<
+      string,
+      {
+        hadir: number;
+        telat: number;
+        disiplin: number;
+        tepat: number;
+        partialWeekday: number;
+        partialKrusial: number;
+        hariLiburCount: number;
+        pointsReg: number;
+        pointsKrusial: number;
+      }
+    > = {};
+
+    const ensureBranchBucket = (br: string) => {
+      if (!byBranch[br]) {
+        byBranch[br] = {
+          hadir: 0,
+          telat: 0,
+          disiplin: 0,
+          tepat: 0,
+          partialWeekday: 0,
+          partialKrusial: 0,
+          hariLiburCount: 0,
+          pointsReg: 0,
+          pointsKrusial: 0
+        };
+      }
+      return byBranch[br];
     };
 
     const normalizedTargetName = empNama.toLowerCase().trim();
@@ -2223,8 +2610,6 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
         for (let i = 1; i <= daysInMonth; i++) {
             const dateObj = new Date(year, month, i);
             dateObj.setHours(0, 0, 0, 0);
-            // Skip dates before the employee's registration/join timestamp (Column A of "Karyawan")
-            // and dates on or after their resign/out date.
             if (joinDate && dateObj < joinDate) continue;
             if (outDate && dateObj >= outDate) continue;
 
@@ -2269,17 +2654,26 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             const checkOut = dayAtt.find(a => (a.Jenis || a.jenis || '').toLowerCase() === 'pulang');
             
             if (isHL) {
+                const effBr = klutoBranchDirectory.resolveEmpBranchInMonth(empInfo || empNama, monthStr);
+                const bStat = ensureBranchBucket(effBr);
                 totalStats.hadir++;
                 totalStats.workedDays++;
+                bStat.hadir++;
+                bStat.hariLiburCount++;
                 if (isKrusial) {
                     totalStats.totalPointsKrusial += 10;
+                    bStat.pointsKrusial += 10;
                 } else {
                     totalStats.totalPointsReg += 10;
+                    bStat.pointsReg += 10;
                 }
                 totalStats.hariLiburCount++;
             } else if (checkIn) {
+                const effBr = klutoBranchDirectory.getEffectiveAttBranch(checkIn, empInfo || empNama, monthStr);
+                const bStat = ensureBranchBucket(effBr);
                 totalStats.hadir++;
                 totalStats.workedDays++;
+                bStat.hadir++;
                 const checkInMinutes = getTimeMinutes(checkIn.Jam);
                 const { jM, jP } = getShiftTargets(checkIn.Shift || checkIn.shift || '', empInfo?.JamKhusus || '');
                 const entryMinutes = jM;
@@ -2302,10 +2696,14 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                         totalStats.totalPointsKrusial -= 5;
                         totalStats.partialKrusial++;
                         totalStats.liburPoints += 1.0; // 1/2 hari krusial = 1 point
+                        bStat.pointsKrusial -= 5;
+                        bStat.partialKrusial++;
                     } else {
                         totalStats.totalPointsReg += 1;
                         totalStats.partialWeekday++;
                         totalStats.liburPoints += 0.5; // 1/2 hari biasa = 0.5 point
+                        bStat.pointsReg += 1;
+                        bStat.partialWeekday++;
                     }
                     totalStats.partial++;
                 } else if (isPKL) {
@@ -2313,39 +2711,62 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                     const isAfternoon = hour >= 12;
                     const isLatePKL = isAfternoon ? (checkInMinutes > 12 * 60 + 30) : (checkInMinutes > 8 * 60 + 30);
                     
-                    if (isKrusial) totalStats.totalPointsKrusial += isLatePKL ? 5 : 10;
-                    else totalStats.totalPointsReg += isLatePKL ? 5 : 10;
+                    if (isKrusial) {
+                        totalStats.totalPointsKrusial += isLatePKL ? 5 : 10;
+                        bStat.pointsKrusial += isLatePKL ? 5 : 10;
+                    } else {
+                        totalStats.totalPointsReg += isLatePKL ? 5 : 10;
+                        bStat.pointsReg += isLatePKL ? 5 : 10;
+                    }
                     
                     if (isLatePKL) {
                         totalStats.warning++;
+                        bStat.telat++;
                         if (isKrusial) {
                             totalStats.telatKrusial++;
                         } else {
                             totalStats.telatReguler++;
                         }
+                    } else {
+                        totalStats.standard++;
+                        bStat.tepat++;
                     }
-                    else totalStats.standard++;
                 } else {
                     if (isLateNormal && hoursLate < 3) {
                         // Warning / Telat
                         if (isKrusial) {
                             totalStats.totalPointsKrusial += 1;
                             totalStats.telatKrusial++;
+                            bStat.pointsKrusial += 1;
                         } else {
                             totalStats.totalPointsReg += 3;
                             totalStats.telatReguler++;
+                            bStat.pointsReg += 3;
                         }
                         totalStats.warning++;
+                        bStat.telat++;
                     } else if (!isLateNormal && diff >= 15) {
                         // Elite / Disiplin
-                        if (isKrusial) totalStats.totalPointsKrusial += 10;
-                        else totalStats.totalPointsReg += 10;
+                        if (isKrusial) {
+                            totalStats.totalPointsKrusial += 10;
+                            bStat.pointsKrusial += 10;
+                        } else {
+                            totalStats.totalPointsReg += 10;
+                            bStat.pointsReg += 10;
+                        }
                         totalStats.elite++;
+                        bStat.disiplin++;
                     } else if (!isLateNormal && diff < 15) {
                         // Standard / Tepat
-                        if (isKrusial) totalStats.totalPointsKrusial += 8;
-                        else totalStats.totalPointsReg += 8;
+                        if (isKrusial) {
+                            totalStats.totalPointsKrusial += 8;
+                            bStat.pointsKrusial += 8;
+                        } else {
+                            totalStats.totalPointsReg += 8;
+                            bStat.pointsReg += 8;
+                        }
                         totalStats.standard++;
+                        bStat.tepat++;
                     }
                 }
             } else if (dateObj < today) {
@@ -2392,6 +2813,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
     return { 
       ...totalStats, 
+      byBranch,
       totalPoints: totalActualPoints,
       targetDays: hariKerja, 
       kepatuhan: finalScore,
@@ -2407,196 +2829,6 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       liburReguler: totalStats.liburReguler
     };
   };
-
-  const normalizeKlutoBranchName = (rawVal: any): string => {
-    if (!rawVal) return '';
-    const cleaned = String(rawVal)
-      .replace(/^Flow\s*-\s*/i, '')
-      .replace(/^Flow\s+Salon\s*-?\s*/i, '')
-      .trim();
-    if (
-      !cleaned ||
-      cleaned === '-' ||
-      /^utama$/i.test(cleaned) ||
-      /^flow\s*salon$/i.test(cleaned) ||
-      /^semua$/i.test(cleaned)
-    ) {
-      return '';
-    }
-    if (/^cilegon$/i.test(cleaned)) return 'Pagebangan';
-    return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-  };
-
-  const klutoBranchDirectory = useMemo(() => {
-    const branchSet = new Set<string>();
-    const empBranchWeights = new Map<string, Map<string, number>>();
-    const empPeriodBranches = new Map<string, Set<string>>();
-
-    const addWeight = (key: string, branch: string, weight: number, inSelectedPeriod: boolean) => {
-      if (!key || !branch) return;
-      let wMap = empBranchWeights.get(key);
-      if (!wMap) {
-        wMap = new Map<string, number>();
-        empBranchWeights.set(key, wMap);
-      }
-      wMap.set(branch, (wMap.get(branch) || 0) + weight);
-
-      if (inSelectedPeriod) {
-        let pSet = empPeriodBranches.get(key);
-        if (!pSet) {
-          pSet = new Set<string>();
-          empPeriodBranches.set(key, pSet);
-        }
-        pSet.add(branch);
-      }
-    };
-
-    // Kumpulkan semua sumber salaryDetails (baik yang sedang aktif maupun semua bulan di cache memori)
-    const allSalaryRows: any[] = [...salaryDetails];
-    Object.values(salaryMonthCacheRef.current || {}).forEach((monthArr) => {
-      if (Array.isArray(monthArr)) {
-        monthArr.forEach((row) => allSalaryRows.push(row));
-      }
-    });
-
-    allSalaryRows.forEach((s: any) => {
-      if (!s) return;
-      const sName = String(s.nama || s.Nama || '').toLowerCase().trim();
-      const sEmail = String(s.email || s.Email || '').toLowerCase().trim();
-      const sMonth = s.sourceMonth || s.periode || '';
-      const inSelectedPeriod = !sMonth || filterMonths.has(sMonth);
-      const periodMultiplier = inSelectedPeriod ? 100 : 1;
-
-      const ikList = Array.isArray(s.import_komisi) ? s.import_komisi : [];
-      ikList.forEach((ik: any) => {
-        const br = normalizeKlutoBranchName(ik.cabang || ik.Cabang);
-        if (br) {
-          branchSet.add(br);
-          const w = (Number(ik.omset || ik.omzet_netto || 1) + 1000) * periodMultiplier;
-          if (sName) addWeight(`n:${sName}`, br, w, inSelectedPeriod);
-          if (sEmail) addWeight(`e:${sEmail}`, br, w, inSelectedPeriod);
-        }
-      });
-
-      const tpList = Array.isArray(s.transaksi_prod || s.transaksiProd)
-        ? s.transaksi_prod || s.transaksiProd
-        : [];
-      tpList.forEach((tp: any) => {
-        const br = normalizeKlutoBranchName(tp.cabang || tp.Cabang);
-        if (br) {
-          branchSet.add(br);
-          const w = 500 * periodMultiplier;
-          if (sName) addWeight(`n:${sName}`, br, w, inSelectedPeriod);
-          if (sEmail) addWeight(`e:${sEmail}`, br, w, inSelectedPeriod);
-        }
-      });
-
-      const directBr = normalizeKlutoBranchName(s.cabang || s.Cabang);
-      if (directBr) {
-        branchSet.add(directBr);
-        const w = 200 * periodMultiplier;
-        if (sName) addWeight(`n:${sName}`, directBr, w, inSelectedPeriod);
-        if (sEmail) addWeight(`e:${sEmail}`, directBr, w, inSelectedPeriod);
-      }
-    });
-
-    // Fallback dari employeeData & attendanceData jika ada cabang valid (selain 'Utama')
-    employeeData.forEach((emp: any) => {
-      const br = normalizeKlutoBranchName(emp?.Cabang || emp?.cabang);
-      if (br) {
-        branchSet.add(br);
-        const nKey = String(emp?.Nama || emp?.nama || '').toLowerCase().trim();
-        const eKey = String(emp?.Email || emp?.email || '').toLowerCase().trim();
-        if (nKey) addWeight(`n:${nKey}`, br, 10, false);
-        if (eKey) addWeight(`e:${eKey}`, br, 10, false);
-      }
-    });
-
-    attendanceData.forEach((att: any) => {
-      const br = normalizeKlutoBranchName(att?.Cabang || att?.cabang);
-      if (br) {
-        branchSet.add(br);
-        const nKey = String(att?.Nama || att?.nama || '').toLowerCase().trim();
-        if (nKey) addWeight(`n:${nKey}`, br, 5, false);
-      }
-    });
-
-    const preferredOrder = ['Pagebangan', 'Cibeber', 'Serang'];
-    const allBranches = Array.from(branchSet).sort((a, b) => {
-      const iA = preferredOrder.findIndex((p) => p.toLowerCase() === a.toLowerCase());
-      const iB = preferredOrder.findIndex((p) => p.toLowerCase() === b.toLowerCase());
-      if (iA !== -1 && iB !== -1) return iA - iB;
-      if (iA !== -1) return -1;
-      if (iB !== -1) return 1;
-      return a.localeCompare(b, 'id-ID');
-    });
-
-    const pickTopBranch = (key: string): string => {
-      const wMap = empBranchWeights.get(key);
-      if (!wMap) return '';
-      let bestBr = '';
-      let bestW = -1;
-      wMap.forEach((w, br) => {
-        if (w > bestW) {
-          bestW = w;
-          bestBr = br;
-        }
-      });
-      return bestBr;
-    };
-
-    const resolveEmpBranch = (empOrName: any, emailOpt?: string): string => {
-      if (!empOrName) return '';
-      const nKey =
-        typeof empOrName === 'string'
-          ? empOrName.toLowerCase().trim()
-          : String(empOrName.Nama || empOrName.nama || '').toLowerCase().trim();
-      const eKey = (
-        emailOpt ||
-        (typeof empOrName === 'object' ? empOrName.Email || empOrName.email || '' : '')
-      )
-        .toLowerCase()
-        .trim();
-
-      const fromKluto = (nKey && pickTopBranch(`n:${nKey}`)) || (eKey && pickTopBranch(`e:${eKey}`)) || '';
-      if (fromKluto) return fromKluto;
-
-      if (typeof empOrName === 'object') {
-        const fromObj = normalizeKlutoBranchName(empOrName.Cabang || empOrName.cabang);
-        if (fromObj) return fromObj;
-      }
-      return '';
-    };
-
-    const getEmpBranchesInPeriod = (empOrName: any, emailOpt?: string): Set<string> => {
-      const res = new Set<string>();
-      const nKey =
-        typeof empOrName === 'string'
-          ? empOrName.toLowerCase().trim()
-          : String(empOrName?.Nama || empOrName?.nama || '').toLowerCase().trim();
-      const eKey = (
-        emailOpt ||
-        (typeof empOrName === 'object' ? empOrName?.Email || empOrName?.email || '' : '')
-      )
-        .toLowerCase()
-        .trim();
-      if (nKey && empPeriodBranches.has(`n:${nKey}`)) {
-        empPeriodBranches.get(`n:${nKey}`)!.forEach((b) => res.add(b));
-      }
-      if (eKey && empPeriodBranches.has(`e:${eKey}`)) {
-        empPeriodBranches.get(`e:${eKey}`)!.forEach((b) => res.add(b));
-      }
-      const primary = resolveEmpBranch(empOrName, emailOpt);
-      if (primary) res.add(primary);
-      return res;
-    };
-
-    return {
-      allBranches,
-      resolveEmpBranch,
-      getEmpBranchesInPeriod
-    };
-  }, [salaryDetails, employeeData, attendanceData, filterMonths, refreshKey]);
 
   const dashboardData = useMemo(() => {
     const getValSafe = (val: any, fallback: number): number => {
@@ -2616,6 +2848,10 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
     if (!employeeData.length) return data;
 
+    const isBranchFiltered = !selectedBranches.has('Semua') && selectedBranches.size > 0;
+    const todayStr = new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD
+    const todayAtt = attendanceData.filter(att => att.Tanggal === todayStr);
+
     // 1. Process Employees and Filters
     const filteredEmployees = employeeData.filter(emp => {
       if (!emp) return false;
@@ -2623,12 +2859,21 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       if (!empName) return false;
       const empDivisions = (emp.Divisi || '').split(',').map((s: string) => s.trim()).filter(Boolean);
       const matchDivisi = selectedDivisions.has('Semua') || empDivisions.some(d => selectedDivisions.has(d));
-      const resolvedCabang = klutoBranchDirectory.resolveEmpBranch(emp);
-      const empBranchSet = klutoBranchDirectory.getEmpBranchesInPeriod(emp);
-      const matchCabang =
-        selectedBranches.has('Semua') ||
-        (resolvedCabang && selectedBranches.has(resolvedCabang)) ||
-        Array.from(empBranchSet).some((b) => selectedBranches.has(b));
+
+      let matchCabang = true;
+      if (isBranchFiltered) {
+        if (activeTab === 'harian') {
+          const attToday = todayAtt.find(a => (a.Nama || '').toLowerCase().trim() === empName.toLowerCase().trim());
+          const todayBranch = attToday
+            ? klutoBranchDirectory.getEffectiveAttBranch(attToday, emp, todayStr.slice(0, 7))
+            : klutoBranchDirectory.resolveEmpBranch(emp);
+          matchCabang = Boolean(todayBranch && selectedBranches.has(todayBranch));
+        } else {
+          const empBranchSet = klutoBranchDirectory.getEmpBranchesInPeriod(emp);
+          matchCabang = Array.from(empBranchSet).some((b) => selectedBranches.has(b));
+        }
+      }
+
       const matchSearch = !searchTerm || empName.toLowerCase().includes(searchTerm.toLowerCase());
       const isRegistered = activeTab === 'harian' || isEmployeeRegisteredInFilter(emp, filterMonths);
       return matchDivisi && matchCabang && matchSearch && isRegistered;
@@ -2638,7 +2883,6 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
     const employeeMap = new Map<string, EmployeeProfile>();
     filteredEmployees.forEach(emp => {
-      // Robust lookup for salary and kasbon
       const getVal = (obj: any, keys: string[]) => {
         for (const k of keys) {
            if (obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return obj[k];
@@ -2661,12 +2905,14 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
     });
 
     // 2. Process Attendance for Daily Status
-    const todayStr = new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD
-    const todayAtt = attendanceData.filter(att => att.Tanggal === todayStr);
-
     filteredEmployees.forEach(emp => {
       const att = todayAtt.find(a => (a.Nama || '').toLowerCase().trim() === emp.Nama.toLowerCase().trim());
-      const resolvedCabang = klutoBranchDirectory.resolveEmpBranch(emp) || '-';
+      const resolvedCabang = att
+        ? klutoBranchDirectory.getEffectiveAttBranch(att, emp, todayStr.slice(0, 7))
+        : klutoBranchDirectory.resolveEmpBranch(emp) || '-';
+      const rawAttCabang = normalizeKlutoBranchName(att?.Cabang || att?.cabang);
+      const isOutdoorAtt = Boolean(rawAttCabang && !klutoBranchDirectory.isOfficialBranch(rawAttCabang));
+      const displayCabang = isOutdoorAtt ? `${resolvedCabang} (${rawAttCabang})` : resolvedCabang;
       
       let entryMin = 10 * 60;
       if (emp.JamKhusus) {
@@ -2687,7 +2933,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           time: att.Jam || '-:-',
           isLate,
           isHalfDay,
-          cabang: resolvedCabang
+          cabang: displayCabang
         });
         
         data.summary.hadirHariIni++;
@@ -2721,11 +2967,26 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
     const performanceStats: StudentPerformance[] = filteredEmployees.map(emp => {
       const stats = getCachedDetailedStats(emp.Nama, filterMonthsArr);
       const isPKL = (emp.Divisi || '').toUpperCase().includes('PKL');
+
+      let totalHadir = stats.hadir;
+      let totalTelat = stats.telat;
+      if (isBranchFiltered && stats.byBranch) {
+        let branchHadir = 0;
+        let branchTelat = 0;
+        selectedBranches.forEach((b) => {
+          if (stats.byBranch[b]) {
+            branchHadir += stats.byBranch[b].hadir;
+            branchTelat += stats.byBranch[b].telat;
+          }
+        });
+        totalHadir = branchHadir;
+        totalTelat = branchTelat;
+      }
       
       return {
         nama: emp.Nama,
-        totalHadir: stats.hadir,
-        totalTelat: stats.telat,
+        totalHadir,
+        totalTelat,
         totalAbsen: stats.libur,
         quotaLibur: (isPKL ? 4 : 3) * filterMonths.size,
         isBolos: stats.liburWeekday > ((isPKL ? 4 : 3) * filterMonths.size), 
@@ -2786,24 +3047,21 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
         const monthsArr = filterMonthsArr;
         const monthSummaries = monthsArr.map(currentMonthStr => {
           const stats = getCachedDetailedStats(emp.nama, [currentMonthStr]);
+          const dominantBranchMonth = klutoBranchDirectory.resolveEmpBranchInMonth(empSource || emp.nama, currentMonthStr, empEmail);
           
           // Find in salaryDetails (synced from sheet) for THIS month
           const monthDetails = salaryDetails.filter(s => {
             const nameMatch = ((s.nama || s.Nama || '').toLowerCase().trim() === normalizedEmpName) || 
                               ((s.email || s.Email || '').toLowerCase().trim() === empEmail);
-            // If sourceMonth was attached, we use it. Otherwise we assume it might be from a single-month fetch or matching logic
             const monthMatch = !s.sourceMonth || s.sourceMonth === currentMonthStr;
             return nameMatch && monthMatch;
           });
           
-          // Use the most specific one if multiple matches (though there should ideally be one per month)
           const sheetDetail = monthDetails[0];
 
           // Bonus Absen Logic (Fallback if not in sheet)
           const [year, month] = currentMonthStr.split('-').map(Number);
           const daysInMonth = new Date(year, month, 0).getDate();
-          const todayMonthStr = new Date().toISOString().slice(0, 7);
-          const isCurrentMonth = currentMonthStr === todayMonthStr;
           const jabatanStr = empSource?.Jabatan || empSource?.jabatan || emp.divisi || '';
           const rolesInfo = getEmployeeRoles(jabatanStr);
           const isPKL = rolesInfo.isPKL;
@@ -2853,7 +3111,6 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
           const sheetKomisi = getSheetVal(sheetDetail, ['total_komisi', 'Komisi', 'Total Komisi']);
           
-          // Point and Komisi calculations based directly on daily net omset in import_komisi and transaksi_prod:
           const userImportKomisi = sheetDetail?.import_komisi || [];
           const userTransaksiProd = sheetDetail?.transaksi_prod || sheetDetail?.transaksiProd || [];
 
@@ -2880,6 +3137,37 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             } 
           } = {};
 
+          // Kelompok harian per cabang resmi Kluto (Opsi 2: omset & komisi sesuai cabang transaksi asli di Kluto)
+          const branchDailyGroups: Record<
+            string,
+            Record<
+              string,
+              {
+                tanggal: string;
+                omset: number;
+                komisi: number;
+                prod: number;
+                prodEntries: any[];
+                productsSold: number;
+              }
+            >
+          > = {};
+
+          const ensureBranchDayGroup = (br: string, dateKey: string, tanggalLabel: string) => {
+            if (!branchDailyGroups[br]) branchDailyGroups[br] = {};
+            if (!branchDailyGroups[br][dateKey]) {
+              branchDailyGroups[br][dateKey] = {
+                tanggal: tanggalLabel,
+                omset: 0,
+                komisi: 0,
+                prod: 0,
+                prodEntries: [],
+                productsSold: 0
+              };
+            }
+            return branchDailyGroups[br][dateKey];
+          };
+
           if (Array.isArray(userImportKomisi)) {
             userImportKomisi.forEach((item: any) => {
               const rawDate = item.dateKey || item.tanggal || '';
@@ -2902,6 +3190,17 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
               dailyGroups[dateKey].omset += omsetVal;
               dailyGroups[dateKey].komisi += komisiVal;
               totalRawKomisiMonth += komisiVal;
+
+              const effBr = klutoBranchDirectory.getEffectiveKlutoTxBranch(
+                item.cabang || item.Cabang,
+                dateKey,
+                empSource || emp.nama,
+                currentMonthStr,
+                empEmail
+              );
+              const bGroup = ensureBranchDayGroup(effBr, dateKey, item.tanggal || dateKey);
+              bGroup.omset += omsetVal;
+              bGroup.komisi += komisiVal;
             });
           }
 
@@ -2924,15 +3223,28 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
               const price = Number(item.harga_item || item.Harga_Item || item.harga || item.total_harga || item.total || 0);
               const qty = Number(item.jumlah || item.Jumlah || item.qty || item.Qty || 1);
               const komisiOverride = item.komisi !== undefined && item.komisi !== null ? Number(item.komisi) : 0;
-              
-              dailyGroups[dateKey].prod += (price * qty);
-              dailyGroups[dateKey].prodEntries.push({
+              const entryObj = {
                 sku: item.sku || item.SKU || '',
                 item: item.item || item.Item || item.produk || item.Produk || '',
                 harga: price,
                 qty: qty,
                 komisi: komisiOverride
-              });
+              };
+              
+              dailyGroups[dateKey].prod += (price * qty);
+              dailyGroups[dateKey].prodEntries.push(entryObj);
+
+              const effBr = klutoBranchDirectory.getEffectiveKlutoTxBranch(
+                item.cabang || item.Cabang,
+                dateKey,
+                empSource || emp.nama,
+                currentMonthStr,
+                empEmail
+              );
+              const bGroup = ensureBranchDayGroup(effBr, dateKey, item.tanggal || dateKey);
+              bGroup.prod += (price * qty);
+              bGroup.prodEntries.push(entryObj);
+              bGroup.productsSold += qty;
             });
           }
 
@@ -3041,6 +3353,9 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           const final_point_rp = sheetDetail?.point_rp !== undefined ? Number(sheetDetail.point_rp) : getPointRpVal(final_points);
 
           const final_komisi = sheetKomisi !== undefined ? Number(sheetKomisi) : computed_komisi;
+          const final_komisi_layanan = sheetDetail?.komisi_layanan !== undefined ? Number(sheetDetail.komisi_layanan) : computed_komisi_layanan;
+          const final_komisi_produk = sheetDetail?.komisi_produk !== undefined ? Number(sheetDetail.komisi_produk) : computed_komisi_produk;
+          const final_komisi_tambahan = sheetDetail?.komisi_tambahan !== undefined ? Number(sheetDetail.komisi_tambahan) : computed_komisi_tambahan;
 
           const sheetGajiPokok = getSheetVal(sheetDetail, ['gaji_pokok', 'Gaji Pokok', 'Gaji']);
           const final_gaji_pokok = sheetGajiPokok !== undefined ? Number(sheetGajiPokok) : emp.gaji_akhir;
@@ -3052,7 +3367,6 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           const computed_hari_kerja = (sheetDetail?.hari_kerja !== undefined && sheetDetail?.hari_kerja !== null && sheetDetail?.hari_kerja !== '') ? Number(sheetDetail.hari_kerja) : fallback_hari_kerja;
 
           const cal_gaji_harian_precise = final_gaji_pokok / computed_hari_kerja;
-          const cal_gaji_harian = Math.round(cal_gaji_harian_precise);
           const cal_hadir_over = stats.hadir || 0;
           const cal_disiplin_over = stats.disiplin || 0;
           const cal_telat_over = stats.telat || 0;
@@ -3064,7 +3378,6 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           const cal_partial_weekend_over = stats.partialKrusial || 0;
           const total_partial_days = cal_partial_weekday_over + cal_partial_weekend_over;
 
-          // Menghitung seluruh komponen pendapatan dan potongan menggunakan angka desimal presisi agar tidak terjadi selisih pembulatan tengah
           const cal_pendapatanKehadiran_precise = cal_hadir_over === computed_hari_kerja ? final_gaji_pokok : (cal_hadir_over * cal_gaji_harian_precise);
           const cal_pendapatanDisiplin_precise = cal_disiplin_over * cal_bonus_disiplin_val;
           const cal_pendapatanUangMakan_precise = Math.max(0, cal_hadir_over - cal_telat_over - cal_hariLibur_over - total_partial_days) * cal_uang_makan_val;
@@ -3072,13 +3385,218 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           const cal_potongan12Weekday_precise = (stats.partialWeekday || 0) * (cal_gaji_harian_precise / 2);
           const cal_potongan12Weekend_precise = (stats.partialKrusial || 0) * cal_gaji_harian_precise;
 
-          // Hitung nilai akhir gaji aktual secara presisi sebelum dilakukan pembulatan tunggal di akhir
           const cal_gaji_aktual_precise = (cal_pendapatanKehadiran_precise + cal_pendapatanDisiplin_precise + cal_pendapatanUangMakan_precise + final_komisi + final_point_rp + final_bonus) - (cal_potonganWeekend_precise + cal_potongan12Weekday_precise + cal_potongan12Weekend_precise);
           const cal_gaji_aktual = Math.round(cal_gaji_aktual_precise);
 
-          // Gaji aktual is always calculated dynamically from the attendance-based components to ensure it strictly follows the active attendance data and formula
           const final_gaji_aktual = cal_gaji_aktual;
           const final_sisa_gaji = final_gaji_aktual - final_kasbon;
+
+          const monthGajiTreatment = Math.max(0, final_gaji_aktual - final_komisi_produk);
+          const monthGajiKehadiranNet = Math.max(
+            0,
+            monthGajiTreatment - final_point_rp - final_komisi_layanan - final_komisi_tambahan
+          );
+
+          // Hitung rincian per cabang resmi Kluto untuk bulan ini (Opsi 2: Kehadiran & Omset/Komisi per cabang riil, 100% klop dengan total)
+          const monthBranchBreakdown: Record<
+            string,
+            {
+              hadir: number;
+              disiplin: number;
+              telat: number;
+              omsetLayanan: number;
+              omsetProduk: number;
+              totalOmset: number;
+              komisiLayanan: number;
+              komisiProduk: number;
+              komisiTambahan: number;
+              totalKomisi: number;
+              points: number;
+              pointRp: number;
+              gajiPokok: number;
+              bonusAbsen: number;
+              gajiKehadiranNet: number;
+              gajiTreatment: number;
+              gajiAktual: number;
+              productsSold: number;
+            }
+          > = {};
+
+          const rawBrMetrics: Record<
+            string,
+            {
+              omsetLayanan: number;
+              omsetProduk: number;
+              rawKomisiLayanan: number;
+              rawKomisiProduk: number;
+              rawPoints: number;
+              productsSold: number;
+            }
+          > = {};
+
+          klutoBranchDirectory.allBranches.forEach((b) => {
+            rawBrMetrics[b] = {
+              omsetLayanan: 0,
+              omsetProduk: 0,
+              rawKomisiLayanan: 0,
+              rawKomisiProduk: 0,
+              rawPoints: 0,
+              productsSold: 0
+            };
+            const bDays = branchDailyGroups[b] || {};
+            Object.keys(bDays).forEach((dKey) => {
+              const grp = bDays[dKey];
+              const netLay = Math.max(0, grp.omset - grp.prod);
+              const pts = Math.floor(netLay / 500000);
+              rawBrMetrics[b].omsetLayanan += netLay;
+              rawBrMetrics[b].omsetProduk += grp.prod;
+              rawBrMetrics[b].rawPoints += pts;
+              rawBrMetrics[b].productsSold += grp.productsSold || 0;
+
+              let dKomProd = 0;
+              if (grp.prodEntries && grp.prodEntries.length > 0) {
+                grp.prodEntries.forEach((entry: any) => {
+                  if (entry.komisi && entry.komisi > 0) {
+                    dKomProd += entry.komisi;
+                  } else {
+                    const info = getProductPointAndKomisi(entry, pointProdukList);
+                    dKomProd += info.komisi * entry.qty;
+                  }
+                });
+              }
+              const dKomLay = Math.max(0, grp.komisi - dKomProd);
+              rawBrMetrics[b].rawKomisiProduk += dKomProd;
+              rawBrMetrics[b].rawKomisiLayanan += dKomLay;
+            });
+          });
+
+          // Jika data omset hanya dari ringkasan sheet tanpa baris harian, masukkan ke cabang induk bulan ini
+          if (daysKeys.length === 0 && (totalOmsetLayananMonth > 0 || totalOmsetProdukMonth > 0)) {
+            if (!rawBrMetrics[dominantBranchMonth]) {
+              rawBrMetrics[dominantBranchMonth] = {
+                omsetLayanan: 0,
+                omsetProduk: 0,
+                rawKomisiLayanan: 0,
+                rawKomisiProduk: 0,
+                rawPoints: 0,
+                productsSold: 0
+              };
+            }
+            rawBrMetrics[dominantBranchMonth].omsetLayanan += totalOmsetLayananMonth;
+            rawBrMetrics[dominantBranchMonth].omsetProduk += totalOmsetProdukMonth;
+          }
+
+          const sumRawKomLay = Object.values(rawBrMetrics).reduce((s, x) => s + x.rawKomisiLayanan, 0);
+          const sumRawKomProd = Object.values(rawBrMetrics).reduce((s, x) => s + x.rawKomisiProduk, 0);
+          const sumRawPoints = Object.values(rawBrMetrics).reduce((s, x) => s + x.rawPoints, 0);
+
+          klutoBranchDirectory.allBranches.forEach((b) => {
+            const bAtt = stats.byBranch?.[b];
+            const bHadir = bAtt?.hadir || 0;
+            const attShare =
+              cal_hadir_over > 0 ? bHadir / cal_hadir_over : b === dominantBranchMonth ? 1 : 0;
+
+            const rbm = rawBrMetrics[b] || {
+              omsetLayanan: 0,
+              omsetProduk: 0,
+              rawKomisiLayanan: 0,
+              rawKomisiProduk: 0,
+              rawPoints: 0,
+              productsSold: 0
+            };
+
+            const komLayShare =
+              sumRawKomLay > 0
+                ? rbm.rawKomisiLayanan / sumRawKomLay
+                : b === dominantBranchMonth
+                ? 1
+                : 0;
+            const komProdShare =
+              sumRawKomProd > 0
+                ? rbm.rawKomisiProduk / sumRawKomProd
+                : b === dominantBranchMonth
+                ? 1
+                : 0;
+            const pointShare =
+              sumRawPoints > 0 ? rbm.rawPoints / sumRawPoints : attShare;
+
+            const bKomLay = Math.round(final_komisi_layanan * komLayShare);
+            const bKomProd = Math.round(final_komisi_produk * komProdShare);
+            const bKomTamb = Math.round(final_komisi_tambahan * attShare);
+            const bPoints = Math.round(final_points * pointShare);
+            const bPointRp = Math.round(final_point_rp * pointShare);
+            const bGajiKehadiran = Math.round(monthGajiKehadiranNet * attShare);
+            const bGajiPokok = Math.round(final_gaji_pokok * attShare);
+            const bBonusAbsen = Math.round(final_bonus * attShare);
+            const bGajiTreatment = bGajiKehadiran + bPointRp + bKomLay + bKomTamb;
+            const bGajiAktual = bGajiTreatment + bKomProd;
+
+            monthBranchBreakdown[b] = {
+              hadir: bHadir,
+              disiplin: bAtt?.disiplin || 0,
+              telat: bAtt?.telat || 0,
+              omsetLayanan: rbm.omsetLayanan,
+              omsetProduk: rbm.omsetProduk,
+              totalOmset: rbm.omsetLayanan + rbm.omsetProduk,
+              komisiLayanan: bKomLay,
+              komisiProduk: bKomProd,
+              komisiTambahan: bKomTamb,
+              totalKomisi: bKomLay + bKomProd + bKomTamb,
+              points: bPoints,
+              pointRp: bPointRp,
+              gajiPokok: bGajiPokok,
+              bonusAbsen: bBonusAbsen,
+              gajiKehadiranNet: bGajiKehadiran,
+              gajiTreatment: bGajiTreatment,
+              gajiAktual: bGajiAktual,
+              productsSold: rbm.productsSold
+            };
+          });
+
+          // Rekonsiliasi selisih pembulatan 1 rupiah ke cabang dominan bulan ini agar jumlah antar cabang 100% klop
+          const targetRecBr =
+            monthBranchBreakdown[dominantBranchMonth]
+              ? dominantBranchMonth
+              : klutoBranchDirectory.allBranches[0];
+          if (targetRecBr && monthBranchBreakdown[targetRecBr]) {
+            const sumKomLay = Object.values(monthBranchBreakdown).reduce((s, x) => s + x.komisiLayanan, 0);
+            const sumKomProd = Object.values(monthBranchBreakdown).reduce((s, x) => s + x.komisiProduk, 0);
+            const sumKomTamb = Object.values(monthBranchBreakdown).reduce((s, x) => s + x.komisiTambahan, 0);
+            const sumPointRp = Object.values(monthBranchBreakdown).reduce((s, x) => s + x.pointRp, 0);
+            const sumPoints = Object.values(monthBranchBreakdown).reduce((s, x) => s + x.points, 0);
+            const sumGajiKehadiran = Object.values(monthBranchBreakdown).reduce((s, x) => s + x.gajiKehadiranNet, 0);
+            const sumGajiPokok = Object.values(monthBranchBreakdown).reduce((s, x) => s + x.gajiPokok, 0);
+            const sumBonusAbsen = Object.values(monthBranchBreakdown).reduce((s, x) => s + x.bonusAbsen, 0);
+
+            monthBranchBreakdown[targetRecBr].komisiLayanan += final_komisi_layanan - sumKomLay;
+            monthBranchBreakdown[targetRecBr].komisiProduk += final_komisi_produk - sumKomProd;
+            monthBranchBreakdown[targetRecBr].komisiTambahan += final_komisi_tambahan - sumKomTamb;
+            monthBranchBreakdown[targetRecBr].totalKomisi =
+              monthBranchBreakdown[targetRecBr].komisiLayanan +
+              monthBranchBreakdown[targetRecBr].komisiProduk +
+              monthBranchBreakdown[targetRecBr].komisiTambahan;
+            monthBranchBreakdown[targetRecBr].pointRp += final_point_rp - sumPointRp;
+            monthBranchBreakdown[targetRecBr].points += final_points - sumPoints;
+            monthBranchBreakdown[targetRecBr].gajiKehadiranNet += monthGajiKehadiranNet - sumGajiKehadiran;
+            monthBranchBreakdown[targetRecBr].gajiPokok += final_gaji_pokok - sumGajiPokok;
+            monthBranchBreakdown[targetRecBr].bonusAbsen += final_bonus - sumBonusAbsen;
+            monthBranchBreakdown[targetRecBr].gajiTreatment =
+              monthBranchBreakdown[targetRecBr].gajiKehadiranNet +
+              monthBranchBreakdown[targetRecBr].pointRp +
+              monthBranchBreakdown[targetRecBr].komisiLayanan +
+              monthBranchBreakdown[targetRecBr].komisiTambahan;
+            monthBranchBreakdown[targetRecBr].gajiAktual =
+              monthBranchBreakdown[targetRecBr].gajiTreatment +
+              monthBranchBreakdown[targetRecBr].komisiProduk;
+
+            const sumGajiAktual = Object.values(monthBranchBreakdown).reduce((s, x) => s + x.gajiAktual, 0);
+            if (sumGajiAktual !== final_gaji_aktual) {
+              const diff = final_gaji_aktual - sumGajiAktual;
+              monthBranchBreakdown[targetRecBr].gajiKehadiranNet += diff;
+              monthBranchBreakdown[targetRecBr].gajiTreatment += diff;
+              monthBranchBreakdown[targetRecBr].gajiAktual += diff;
+            }
+          }
 
           // Calculate transfers for this month
           const transferKey = `${empEmail}_${currentMonthStr}`;
@@ -3095,9 +3613,9 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             final_point_rp: final_point_rp,
             final_komisi: final_komisi,
             komisi_manual: sheetDetail?.komisi_manual !== undefined ? Number(sheetDetail.komisi_manual) : totalRawKomisiMonth,
-            komisi_layanan: sheetDetail?.komisi_layanan !== undefined ? Number(sheetDetail.komisi_layanan) : computed_komisi_layanan,
-            komisi_produk: sheetDetail?.komisi_produk !== undefined ? Number(sheetDetail.komisi_produk) : computed_komisi_produk,
-            komisi_tambahan: sheetDetail?.komisi_tambahan !== undefined ? Number(sheetDetail.komisi_tambahan) : computed_komisi_tambahan,
+            komisi_layanan: final_komisi_layanan,
+            komisi_produk: final_komisi_produk,
+            komisi_tambahan: final_komisi_tambahan,
             komisi_tambahan_list: sheetDetail?.komisi_tambahan_list || [],
             total_omset_layanan: totalOmsetLayananMonth,
             total_omset_produk: totalOmsetProdukMonth,
@@ -3119,44 +3637,205 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             stats,
             hari_kerja: computed_hari_kerja,
             import_komisi: (Array.isArray(userImportKomisi) && userImportKomisi.length > 0) ? computed_import_komisi_list : (sheetDetail?.import_komisi || []),
-            point_list: sheetDetail?.point_list || []
+            point_list: sheetDetail?.point_list || [],
+            monthBranchBreakdown
           };
         });
 
-        // Sum up across all selected months (if multi-month)
-        const total_gaji_pokok = monthSummaries.reduce((sum, m) => sum + m.final_gaji_pokok, 0);
-        const total_bonus_absen = monthSummaries.reduce((sum, m) => sum + m.final_bonus_absen, 0);
-        const total_points = monthSummaries.reduce((sum, m) => sum + m.final_points, 0);
-        const total_point_rp = monthSummaries.reduce((sum, m) => sum + m.final_point_rp, 0);
-        const total_komisi = monthSummaries.reduce((sum, m) => sum + m.final_komisi, 0);
-        const total_gaji_aktual = monthSummaries.reduce((sum, m) => sum + m.final_gaji_aktual, 0);
+        // Gabungkan breakdown per cabang resmi lintas bulan yang dipilih
+        const combinedBranchBreakdown: Record<
+          string,
+          {
+            hadir: number;
+            disiplin: number;
+            telat: number;
+            omsetLayanan: number;
+            omsetProduk: number;
+            totalOmset: number;
+            komisiLayanan: number;
+            komisiProduk: number;
+            komisiTambahan: number;
+            totalKomisi: number;
+            points: number;
+            pointRp: number;
+            gajiPokok: number;
+            bonusAbsen: number;
+            gajiKehadiranNet: number;
+            gajiTreatment: number;
+            gajiAktual: number;
+            productsSold: number;
+          }
+        > = {};
+
+        klutoBranchDirectory.allBranches.forEach((b) => {
+          combinedBranchBreakdown[b] = {
+            hadir: 0,
+            disiplin: 0,
+            telat: 0,
+            omsetLayanan: 0,
+            omsetProduk: 0,
+            totalOmset: 0,
+            komisiLayanan: 0,
+            komisiProduk: 0,
+            komisiTambahan: 0,
+            totalKomisi: 0,
+            points: 0,
+            pointRp: 0,
+            gajiPokok: 0,
+            bonusAbsen: 0,
+            gajiKehadiranNet: 0,
+            gajiTreatment: 0,
+            gajiAktual: 0,
+            productsSold: 0
+          };
+        });
+
+        monthSummaries.forEach((m) => {
+          Object.entries(m.monthBranchBreakdown || {}).forEach(([b, bd]) => {
+            if (!combinedBranchBreakdown[b]) return;
+            combinedBranchBreakdown[b].hadir += bd.hadir;
+            combinedBranchBreakdown[b].disiplin += bd.disiplin;
+            combinedBranchBreakdown[b].telat += bd.telat;
+            combinedBranchBreakdown[b].omsetLayanan += bd.omsetLayanan;
+            combinedBranchBreakdown[b].omsetProduk += bd.omsetProduk;
+            combinedBranchBreakdown[b].totalOmset += bd.totalOmset;
+            combinedBranchBreakdown[b].komisiLayanan += bd.komisiLayanan;
+            combinedBranchBreakdown[b].komisiProduk += bd.komisiProduk;
+            combinedBranchBreakdown[b].komisiTambahan += bd.komisiTambahan;
+            combinedBranchBreakdown[b].totalKomisi += bd.totalKomisi;
+            combinedBranchBreakdown[b].points += bd.points;
+            combinedBranchBreakdown[b].pointRp += bd.pointRp;
+            combinedBranchBreakdown[b].gajiPokok += bd.gajiPokok;
+            combinedBranchBreakdown[b].bonusAbsen += bd.bonusAbsen;
+            combinedBranchBreakdown[b].gajiKehadiranNet += bd.gajiKehadiranNet;
+            combinedBranchBreakdown[b].gajiTreatment += bd.gajiTreatment;
+            combinedBranchBreakdown[b].gajiAktual += bd.gajiAktual;
+            combinedBranchBreakdown[b].productsSold += bd.productsSold;
+          });
+        });
+
+        // Sum up across all selected months (or selected branches when branch filter is active)
+        let total_gaji_pokok = monthSummaries.reduce((sum, m) => sum + m.final_gaji_pokok, 0);
+        let total_bonus_absen = monthSummaries.reduce((sum, m) => sum + m.final_bonus_absen, 0);
+        let total_points = monthSummaries.reduce((sum, m) => sum + m.final_points, 0);
+        let total_point_rp = monthSummaries.reduce((sum, m) => sum + m.final_point_rp, 0);
+        let total_komisi = monthSummaries.reduce((sum, m) => sum + m.final_komisi, 0);
+        let total_gaji_aktual = monthSummaries.reduce((sum, m) => sum + m.final_gaji_aktual, 0);
         const total_kasbon = monthSummaries.reduce((sum, m) => sum + m.final_kasbon, 0);
-        const total_sisa_gaji = monthSummaries.reduce((sum, m) => sum + m.final_sisa_gaji, 0);
-        const total_sisa_gaji_calculated = monthSummaries.reduce((sum, m) => sum + m.final_sisa_gaji_calculated, 0);
+        let total_sisa_gaji = monthSummaries.reduce((sum, m) => sum + m.final_sisa_gaji, 0);
+        let total_sisa_gaji_calculated = monthSummaries.reduce((sum, m) => sum + m.final_sisa_gaji_calculated, 0);
         const total_transferred = monthSummaries.reduce((sum, m) => sum + m.totalTransferred, 0);
         const total_libur_points = monthSummaries.reduce((sum, m) => sum + m.libur_points, 0);
-        const total_omset_layanan_all = monthSummaries.reduce((sum, m) => sum + m.total_omset_layanan, 0);
-        const total_omset_produk_all = monthSummaries.reduce((sum, m) => sum + m.total_omset_produk, 0);
-        const total_omset_all = total_omset_layanan_all + total_omset_produk_all;
-        const total_products_sold_all = monthSummaries.reduce((sum, m) => sum + m.total_products_sold, 0);
-        const total_komisi_layanan_all = monthSummaries.reduce((sum, m) => sum + (m.komisi_layanan || 0), 0);
-        const total_komisi_produk_all = monthSummaries.reduce((sum, m) => sum + (m.komisi_produk || 0), 0);
-        const total_komisi_tambahan_all = monthSummaries.reduce((sum, m) => sum + (m.komisi_tambahan || 0), 0);
-        const total_gaji_treatment_all = Math.max(0, total_gaji_aktual - total_komisi_produk_all);
-        const total_gaji_kehadiran_net = Math.max(
+        let total_omset_layanan_all = monthSummaries.reduce((sum, m) => sum + m.total_omset_layanan, 0);
+        let total_omset_produk_all = monthSummaries.reduce((sum, m) => sum + m.total_omset_produk, 0);
+        let total_omset_all = total_omset_layanan_all + total_omset_produk_all;
+        let total_products_sold_all = monthSummaries.reduce((sum, m) => sum + m.total_products_sold, 0);
+        let total_komisi_layanan_all = monthSummaries.reduce((sum, m) => sum + (m.komisi_layanan || 0), 0);
+        let total_komisi_produk_all = monthSummaries.reduce((sum, m) => sum + (m.komisi_produk || 0), 0);
+        let total_komisi_tambahan_all = monthSummaries.reduce((sum, m) => sum + (m.komisi_tambahan || 0), 0);
+        let total_gaji_treatment_all = Math.max(0, total_gaji_aktual - total_komisi_produk_all);
+        let total_gaji_kehadiran_net = Math.max(
           0,
           total_gaji_treatment_all - total_point_rp - total_komisi_layanan_all - total_komisi_tambahan_all
         );
+
+        const firstM = monthSummaries[0];
+        const detail = firstM?.sheetDetail || {};
+        let displayHadir = firstM?.stats?.hadir || 0;
+        let displayDisiplin = firstM?.stats?.disiplin || 0;
+        let displayTelat = firstM?.stats?.telat || 0;
+
+        // Daftar cabang tempat karyawan aktif di periode ini (untuk label badge)
+        const activeBranchesForEmp = klutoBranchDirectory.allBranches.filter((b) => {
+          const bd = combinedBranchBreakdown[b];
+          return bd && (bd.hadir > 0 || bd.totalOmset > 0);
+        });
+        let displayCabangLabel =
+          activeBranchesForEmp.length > 1
+            ? activeBranchesForEmp.join(' • ')
+            : activeBranchesForEmp[0] || emp.cabang;
+
+        // Jika user sedang memfilter cabang spesifik (bukan "Semua"), tampilkan porsi gaji, kehadiran, omset & komisi sesuai cabang yang dipilih
+        if (isBranchFiltered) {
+          let fGajiPokok = 0;
+          let fBonusAbsen = 0;
+          let fPoints = 0;
+          let fPointRp = 0;
+          let fKomisi = 0;
+          let fKomLay = 0;
+          let fKomProd = 0;
+          let fKomTamb = 0;
+          let fGajiAktual = 0;
+          let fGajiTreatment = 0;
+          let fGajiKehadiran = 0;
+          let fOmsetLay = 0;
+          let fOmsetProd = 0;
+          let fProdSold = 0;
+          let fHadir = 0;
+          let fDisiplin = 0;
+          let fTelat = 0;
+          const selectedActiveLabels: string[] = [];
+
+          selectedBranches.forEach((b) => {
+            const bd = combinedBranchBreakdown[b];
+            if (!bd) return;
+            fGajiPokok += bd.gajiPokok;
+            fBonusAbsen += bd.bonusAbsen;
+            fPoints += bd.points;
+            fPointRp += bd.pointRp;
+            fKomisi += bd.totalKomisi;
+            fKomLay += bd.komisiLayanan;
+            fKomProd += bd.komisiProduk;
+            fKomTamb += bd.komisiTambahan;
+            fGajiAktual += bd.gajiAktual;
+            fGajiTreatment += bd.gajiTreatment;
+            fGajiKehadiran += bd.gajiKehadiranNet;
+            fOmsetLay += bd.omsetLayanan;
+            fOmsetProd += bd.omsetProduk;
+            fProdSold += bd.productsSold;
+            fHadir += bd.hadir;
+            fDisiplin += bd.disiplin;
+            fTelat += bd.telat;
+            if (bd.hadir > 0 || bd.totalOmset > 0) {
+              selectedActiveLabels.push(b);
+            }
+          });
+
+          total_gaji_pokok = fGajiPokok;
+          total_bonus_absen = fBonusAbsen;
+          total_points = fPoints;
+          total_point_rp = fPointRp;
+          total_komisi = fKomisi;
+          total_komisi_layanan_all = fKomLay;
+          total_komisi_produk_all = fKomProd;
+          total_komisi_tambahan_all = fKomTamb;
+          total_gaji_aktual = fGajiAktual;
+          total_gaji_treatment_all = fGajiTreatment;
+          total_gaji_kehadiran_net = fGajiKehadiran;
+          total_omset_layanan_all = fOmsetLay;
+          total_omset_produk_all = fOmsetProd;
+          total_omset_all = fOmsetLay + fOmsetProd;
+          total_products_sold_all = fProdSold;
+          displayHadir = fHadir;
+          displayDisiplin = fDisiplin;
+          displayTelat = fTelat;
+          total_sisa_gaji = total_gaji_aktual - total_kasbon - total_transferred;
+          total_sisa_gaji_calculated = total_sisa_gaji;
+          displayCabangLabel =
+            selectedActiveLabels.length > 0
+              ? selectedActiveLabels.join(' • ')
+              : Array.from(selectedBranches)[0] || emp.cabang;
+        }
+
         const rasio_gaji_omset = total_omset_all > 0 ? (total_gaji_aktual / total_omset_all) * 100 : 0;
         const multiplier_omset = total_gaji_aktual > 0 ? total_omset_all / total_gaji_aktual : 0;
         const margin_kontribusi = total_omset_all - total_gaji_aktual;
 
-        // Details from first selected month for breakdown display
-        const firstM = monthSummaries[0];
-        const detail = firstM?.sheetDetail || {};
-
         return {
           ...emp,
+          cabang: displayCabangLabel,
+          primaryCabang: emp.cabang,
+          branchBreakdown: combinedBranchBreakdown,
           gaji_pokok: total_gaji_pokok,
           bonus_absen: total_bonus_absen,
           total_point: total_points,
@@ -3171,13 +3850,13 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           libur_points: total_libur_points,
           
           // Additional detailed info for modal & Omset Comparison
-          hadir: firstM?.stats?.hadir || 0,
+          hadir: displayHadir,
           gaji_harian: getValSafe(detail.gaji_harian, Math.round((firstM?.final_gaji_pokok || 1500000) / (firstM?.hari_kerja || 28))),
           gaji_harian_precise: firstM?.gaji_harian_precise || getValSafe(detail.gaji_harian, (firstM?.final_gaji_pokok || 1500000) / (firstM?.hari_kerja || 28)),
           bonus_disiplin: getValSafe(detail.bonus_disiplin, 5000),
           uang_makan: getValSafe(detail.uang_makan, 20000),
-          disiplin: firstM?.stats?.disiplin || 0,
-          telat: firstM?.stats?.telat || 0,
+          disiplin: displayDisiplin,
+          telat: displayTelat,
           libur_krusial: firstM?.stats?.liburWeekend || 0,
           setengah_hari_weekday: firstM?.stats?.partialReguler || 0,
           setengah_hari_weekend: firstM?.stats?.partialKrusial || 0,
@@ -3261,11 +3940,9 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
   const toggleFilter = (set: Set<string>, val: string, setter: (s: Set<string>) => void, allOptions: string[]) => {
     const next = new Set(set);
     if (val === 'Semua') {
-      // If "Semua" was selected, unselecting it kills all labels
       if (next.has('Semua')) {
         setter(new Set());
       } else {
-        // If "Semua" was not selected, selecting it selects all
         setter(new Set(['Semua', ...allOptions]));
       }
       return;
@@ -3273,10 +3950,9 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
     
     if (next.has(val)) {
       next.delete(val);
-      next.delete('Semua'); // Unselect "Semua" if any category is unselected
+      next.delete('Semua');
     } else {
       next.add(val);
-      // If all options are now selected, also select "Semua"
       if (allOptions.every(opt => next.has(opt))) {
         next.add('Semua');
       }
@@ -3294,10 +3970,12 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       }
     }
     if (availableCabang.length > 0) {
-      if (selectedBranches.has('Semua') || (selectedBranches.size === 1 && selectedBranches.has('Utama'))) {
+      const validSet = new Set(['Semua', ...availableCabang]);
+      const hasInvalid = Array.from(selectedBranches).some((b) => !validSet.has(b));
+      if (selectedBranches.has('Semua') || hasInvalid || selectedBranches.size === 0) {
         const expectedSize = availableCabang.length + 1;
         const missingBr = availableCabang.some((b) => !selectedBranches.has(b));
-        if (missingBr || selectedBranches.size !== expectedSize) {
+        if (hasInvalid || missingBr || selectedBranches.size !== expectedSize) {
           setSelectedBranches(new Set(['Semua', ...availableCabang]));
         }
       }
@@ -4052,43 +4730,35 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                     });
 
                   statsList.forEach((emp: any) => {
-                    const cab = normalizeKlutoBranchName(emp.cabang) || klutoBranchDirectory.resolveEmpBranch(emp.nama, emp.email);
-                    if (!cab) return;
-                    if (!bMap.has(cab)) {
-                      bMap.set(cab, {
-                        cabang: cab,
-                        jumlahKaryawan: 0,
-                        omsetTotal: 0,
-                        omsetLayanan: 0,
-                        omsetProduk: 0,
-                        gajiTotal: 0,
-                        gajiTreatment: 0,
-                        gajiKehadiranNet: 0,
-                        pointRp: 0,
-                        komisiLayananPlusTambahan: 0,
-                        komisiProduk: 0,
-                        productsSold: 0
-                      });
+                    const bdMap = emp.branchBreakdown || {};
+                    const activeBrs = Object.keys(bdMap).filter((c) =>
+                      selectedBranches.has('Semua') || selectedBranches.has(c)
+                    );
+                    let countedInAny = false;
+                    activeBrs.forEach((cab) => {
+                      const bd = bdMap[cab];
+                      if (!bd || (bd.hadir === 0 && bd.totalOmset === 0 && bd.gajiAktual === 0)) return;
+                      if (!bMap.has(cab)) return;
+                      const b = bMap.get(cab)!;
+                      b.jumlahKaryawan += 1;
+                      b.omsetTotal += bd.totalOmset || 0;
+                      b.omsetLayanan += bd.omsetLayanan || 0;
+                      b.omsetProduk += bd.omsetProduk || 0;
+                      b.gajiTotal += bd.gajiAktual || 0;
+                      b.gajiTreatment += bd.gajiTreatment || 0;
+                      b.gajiKehadiranNet += bd.gajiKehadiranNet || 0;
+                      b.pointRp += bd.pointRp || 0;
+                      b.komisiLayananPlusTambahan += (bd.komisiLayanan || 0) + (bd.komisiTambahan || 0);
+                      b.komisiProduk += bd.komisiProduk || 0;
+                      b.productsSold += bd.productsSold || 0;
+                      countedInAny = true;
+                    });
+                    if (!countedInAny) {
+                      const fallbackCab = emp.primaryCabang || klutoBranchDirectory.resolveEmpBranch(emp.nama, emp.email);
+                      if (fallbackCab && bMap.has(fallbackCab)) {
+                        bMap.get(fallbackCab)!.jumlahKaryawan += 1;
+                      }
                     }
-                    const b = bMap.get(cab)!;
-                    const empKomProd = emp.komisi_produk || 0;
-                    const empKomLay = (emp.komisi_layanan || 0) + (emp.komisi_tambahan || 0);
-                    const empPointRp = emp.point_rp || 0;
-                    const empGajiTotal = emp.gaji_aktual || 0;
-                    const empGajiTreatment = emp.gaji_treatment_all !== undefined ? emp.gaji_treatment_all : Math.max(0, empGajiTotal - empKomProd);
-                    const empGajiKehadiran = emp.gaji_kehadiran_net !== undefined ? emp.gaji_kehadiran_net : Math.max(0, empGajiTreatment - empPointRp - empKomLay);
-
-                    b.jumlahKaryawan += 1;
-                    b.omsetTotal += emp.total_omset || 0;
-                    b.omsetLayanan += emp.total_omset_layanan || 0;
-                    b.omsetProduk += emp.total_omset_produk || 0;
-                    b.gajiTotal += empGajiTotal;
-                    b.gajiTreatment += empGajiTreatment;
-                    b.gajiKehadiranNet += empGajiKehadiran;
-                    b.pointRp += empPointRp;
-                    b.komisiLayananPlusTambahan += empKomLay;
-                    b.komisiProduk += empKomProd;
-                    b.productsSold += emp.total_products_sold || 0;
                   });
 
                   const branches = Array.from(bMap.values()).map(b => {
@@ -4625,42 +5295,51 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                     });
                   });
 
-                statsList.forEach(emp => {
-                  const cab = normalizeKlutoBranchName(emp.cabang) || klutoBranchDirectory.resolveEmpBranch(emp.nama, emp.email);
-                  if (!cab) return;
-                  if (!branchMap.has(cab)) {
-                    branchMap.set(cab, {
-                      cabang: cab,
-                      jumlahKaryawan: 0,
-                      jumlahPenghasilOmset: 0,
-                      omsetLayanan: 0,
-                      omsetProduk: 0,
-                      totalOmset: 0,
-                      totalGaji: 0,
-                      activeOmset: 0,
-                      activeCost: 0,
-                      gajiKehadiranNet: 0,
-                      pointRp: 0,
-                      komisiLayananPlusTambahan: 0,
-                      komisiProduk: 0,
-                      productsSold: 0
-                    });
+                statsList.forEach((emp: any) => {
+                  const bdMap = emp.branchBreakdown || {};
+                  const activeBrs = Object.keys(bdMap).filter((c) =>
+                    selectedBranches.has('Semua') || selectedBranches.has(c)
+                  );
+                  let countedInAny = false;
+                  activeBrs.forEach((cab) => {
+                    const bd = bdMap[cab];
+                    if (!bd || (bd.hadir === 0 && bd.totalOmset === 0 && bd.gajiAktual === 0)) return;
+                    if (!branchMap.has(cab)) return;
+                    const b = branchMap.get(cab)!;
+                    const bdActiveOmset =
+                      omsetChartMode === 'total'
+                        ? bd.totalOmset || 0
+                        : omsetChartMode === 'treatment'
+                        ? bd.omsetLayanan || 0
+                        : bd.omsetProduk || 0;
+                    const bdActiveCost =
+                      omsetChartMode === 'total'
+                        ? bd.gajiAktual || 0
+                        : omsetChartMode === 'treatment'
+                        ? bd.gajiTreatment || 0
+                        : bd.komisiProduk || 0;
+
+                    b.jumlahKaryawan += 1;
+                    if (bdActiveOmset > 0) b.jumlahPenghasilOmset += 1;
+                    b.omsetLayanan += bd.omsetLayanan || 0;
+                    b.omsetProduk += bd.omsetProduk || 0;
+                    b.totalOmset += bd.totalOmset || 0;
+                    b.totalGaji += bd.gajiAktual || 0;
+                    b.activeOmset += bdActiveOmset;
+                    b.activeCost += bdActiveCost;
+                    b.gajiKehadiranNet += bd.gajiKehadiranNet || 0;
+                    b.pointRp += bd.pointRp || 0;
+                    b.komisiLayananPlusTambahan += (bd.komisiLayanan || 0) + (bd.komisiTambahan || 0);
+                    b.komisiProduk += bd.komisiProduk || 0;
+                    b.productsSold += bd.productsSold || 0;
+                    countedInAny = true;
+                  });
+                  if (!countedInAny) {
+                    const fallbackCab = emp.primaryCabang || klutoBranchDirectory.resolveEmpBranch(emp.nama, emp.email);
+                    if (fallbackCab && branchMap.has(fallbackCab)) {
+                      branchMap.get(fallbackCab)!.jumlahKaryawan += 1;
+                    }
                   }
-                  const b = branchMap.get(cab)!;
-                  const m = getEmpActiveMetrics(emp);
-                  b.jumlahKaryawan += 1;
-                  if (m.activeOmset > 0) b.jumlahPenghasilOmset += 1;
-                  b.omsetLayanan += emp.total_omset_layanan || 0;
-                  b.omsetProduk += emp.total_omset_produk || 0;
-                  b.totalOmset += emp.total_omset || 0;
-                  b.totalGaji += emp.gaji_aktual || 0;
-                  b.activeOmset += m.activeOmset;
-                  b.activeCost += m.activeCost;
-                  b.gajiKehadiranNet += m.gajiKehadiran;
-                  b.pointRp += m.pointRp;
-                  b.komisiLayananPlusTambahan += m.komLayPlusTamb;
-                  b.komisiProduk += m.komProd;
-                  b.productsSold += emp.total_products_sold || 0;
                 });
 
                 const branchStats = Array.from(branchMap.values()).map(b => ({
@@ -5102,7 +5781,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                                         {selectedStat.nama}
                                     </h2>
                                     <p className="text-[10px] text-emerald-400 font-medium uppercase tracking-[0.4em] mt-3">
-                                        {employeeData.find(e => (e.Nama || '').toLowerCase().trim() === selectedStat.nama.toLowerCase().trim())?.Cabang || 'Flow Salon'}
+                                        {klutoBranchDirectory.resolveEmpBranch(selectedStat.nama) || 'Flow Salon'}
                                     </p>
                                 </div>
                                 <div className="text-right shrink-0">
@@ -5420,7 +6099,14 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                                             statusColor = 'text-amber-400';
                                         }
 
-                                        const recCabang = checkIn?.Cabang || checkIn?.cabang || checkOut?.Cabang || checkOut?.cabang || employeeData.find(e => (e.Nama || '').toLowerCase().trim() === normalizedSelectedName)?.Cabang || 'Flow Salon';
+                                        const rawDayCabang = normalizeKlutoBranchName(checkIn?.Cabang || checkIn?.cabang || checkOut?.Cabang || checkOut?.cabang);
+                                        const effDayCabang = checkIn
+                                          ? klutoBranchDirectory.getEffectiveAttBranch(checkIn, empInfo || selectedStat.nama, selectedMonthStr)
+                                          : klutoBranchDirectory.resolveEmpBranchInMonth(empInfo || selectedStat.nama, selectedMonthStr);
+                                        const recCabang =
+                                          rawDayCabang && !klutoBranchDirectory.isOfficialBranch(rawDayCabang)
+                                            ? `${effDayCabang} (${rawDayCabang})`
+                                            : effDayCabang || 'Flow Salon';
 
                                         const isNaturalKrusial = isWeekend || isLateMonth || isHK;
 

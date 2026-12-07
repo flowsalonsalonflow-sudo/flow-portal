@@ -291,16 +291,19 @@ function normalizeKlutoBranchVps(raw) {
     cleaned === '-' ||
     /^utama$/i.test(cleaned) ||
     /^flow\s*salon$/i.test(cleaned) ||
+    /^flow\s*pusat$/i.test(cleaned) ||
     /^semua$/i.test(cleaned)
   ) {
     return '';
   }
-  if (/^cilegon$/i.test(cleaned)) return 'Pagebangan';
+  if (/^cilegon$/i.test(cleaned) || /^pagebangan$/i.test(cleaned)) return 'Pagebangan';
+  if (/^cibeber$/i.test(cleaned)) return 'Cibeber';
+  if (/^serang$/i.test(cleaned)) return 'Serang';
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 }
 
 function getKlutoBranchDirectoryVps() {
-  const branchSet = new Set();
+  const branchSet = new Set(['Pagebangan', 'Cibeber', 'Serang']);
   const weightMap = new Map();
 
   const addWeight = (key, branch, w) => {
@@ -356,7 +359,7 @@ function getKlutoBranchDirectoryVps() {
     let bestBr = '';
     let bestW = -1;
     for (const [br, w] of m.entries()) {
-      if (w > bestW) {
+      if (branchSet.has(br) && w > bestW) {
         bestW = w;
         bestBr = br;
       }
@@ -375,8 +378,7 @@ function getKlutoBranchDirectoryVps() {
       '';
     if (fromKluto) return fromKluto;
     const fromSheet = normalizeKlutoBranchVps(emp.cabang || emp.Cabang);
-    if (fromSheet) {
-      branchSet.add(fromSheet);
+    if (fromSheet && branchSet.has(fromSheet)) {
       return fromSheet;
     }
     return '';

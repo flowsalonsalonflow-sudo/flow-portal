@@ -2125,7 +2125,7 @@ export const Salary: React.FC<SalaryProps> = ({
       {/* MODAL POINT DETAIL */}
       {showPointModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 animate-fade-in">
-          <div className="glass-card !rounded-[2rem] w-full max-w-md p-6 overflow-hidden max-h-[90vh] flex flex-col shadow-2xl relative">
+          <div className="glass-card !rounded-[2rem] w-full max-w-md p-6 overflow-y-auto overscroll-contain touch-pan-y max-h-[90vh] flex flex-col shadow-2xl relative">
             <h3 className="text-sm font-bold text-white flex items-center gap-2 border-b border-white/5 pb-3">
               <svg
                 width="16"
@@ -2143,7 +2143,7 @@ export const Salary: React.FC<SalaryProps> = ({
               Rincian Point Omset Harian
             </h3>
 
-            <div className="overflow-y-auto flex-1 my-3 pr-1 max-h-[45vh]">
+            <div className="overflow-y-auto overscroll-contain touch-pan-y flex-1 my-3 pr-1 max-h-[45vh]">
               {processedImportKomisiList.length === 0 ? (
                 <div className="py-8 text-center text-white/40 text-xs">
                   Tidak ada data rincian point.
@@ -2287,7 +2287,7 @@ export const Salary: React.FC<SalaryProps> = ({
             </div>
 
             {/* Scrollable Container for all modal body content */}
-            <div className="overflow-y-auto flex-1 my-2 pr-1 space-y-4 relative scrollbar-thin">
+            <div className="overflow-y-auto overscroll-contain touch-pan-y flex-1 my-2 pr-1 space-y-4 relative scrollbar-thin">
               {/* Target Omset Treatment */}
               {!isPKL && (
                 <div className="bg-white/5 rounded-2xl p-4 border border-white/5 space-y-2.5">

@@ -5751,12 +5751,6 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             onClick={() => setSelectedStat(null)}
           >
               <motion.div 
-               drag="y"
-               dragConstraints={{ top: 0, bottom: 0 }}
-               dragElastic={0.7}
-               onDragEnd={(_, info) => {
-                 if (info.offset.y > 150) setSelectedStat(null);
-               }}
                initial={{ y: "100%" }}
                animate={{ y: 0 }}
                exit={{ y: "100%" }}
@@ -5765,7 +5759,10 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                onClick={e => e.stopPropagation()}
              >
                 {/* Scrollable Area */}
-                <div className="flex-1 overflow-y-auto no-scrollbar overscroll-contain relative pt-0">
+                <div
+                  className="flex-1 overflow-y-auto no-scrollbar overscroll-contain touch-pan-y relative pt-0"
+                  style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
+                >
                     {/* Visual indicator for drag */}
                     <div className="shrink-0 pt-6 pb-2 sticky top-0 z-[70] flex justify-center items-center pointer-events-none">
                         <div className="w-12 h-1.5 bg-white/10 rounded-full opacity-40 backdrop-blur-md" />
@@ -6282,16 +6279,11 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             onClick={() => setSelectedSalaryStat(null)}
           >
               <motion.div 
-                drag="y"
-                dragConstraints={{ top: 0, bottom: 0 }}
-                dragElastic={0.7}
-                onDragEnd={(_, info) => {
-                  if (info.offset.y > 150) setSelectedSalaryStat(null);
-                }}
                 initial={{ scale: 0.9, opacity: 0, y: 30 }}
                animate={{ scale: 1, opacity: 1, y: 0 }}
                exit={{ scale: 0.9, opacity: 0, y: 30 }}
-               className="w-full max-w-lg bg-white/[0.03] backdrop-blur-3xl p-6 sm:p-8 rounded-[36px] sm:rounded-[48px] shadow-2xl relative border border-white/5 max-h-[90vh] overflow-y-auto no-scrollbar scroll-smooth"
+               className="w-full max-w-lg bg-white/[0.03] backdrop-blur-3xl p-6 sm:p-8 rounded-[36px] sm:rounded-[48px] shadow-2xl relative border border-white/5 max-h-[90vh] overflow-y-auto overscroll-contain touch-pan-y no-scrollbar scroll-smooth"
+               style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
                onClick={e => e.stopPropagation()}
              >
                 {(() => {
@@ -6862,7 +6854,8 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
               initial={{ scale: 0.95, opacity: 0, y: 15 }}
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.95, opacity: 0, y: 15 }}
-              className="w-full max-w-lg bg-white/[0.03] backdrop-blur-3xl rounded-[32px] p-6 shadow-[0_30px_70px_rgba(0,0,0,0.9)] border border-white/10 relative text-left max-h-[90vh] overflow-y-auto no-scrollbar scroll-smooth"
+              className="w-full max-w-lg bg-white/[0.03] backdrop-blur-3xl rounded-[32px] p-6 shadow-[0_30px_70px_rgba(0,0,0,0.9)] border border-white/10 relative text-left max-h-[90vh] overflow-y-auto overscroll-contain touch-pan-y no-scrollbar scroll-smooth"
+              style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
               onClick={(e) => e.stopPropagation()}
             >
               {/* Header */}
@@ -7124,7 +7117,10 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
               </div>
 
               {/* Scrollable Body Container */}
-              <div className="flex-1 overflow-y-auto no-scrollbar p-6 space-y-6 relative z-10">
+              <div
+                className="flex-1 overflow-y-auto overscroll-contain touch-pan-y no-scrollbar p-6 space-y-6 relative z-10"
+                style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
+              >
                 {commissionTab === 'treatment' && (
                   <>
                     {/* Tab Treatment Content */}
@@ -7760,7 +7756,8 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                initial={{ scale: 0.9, opacity: 0, y: 20 }}
                animate={{ scale: 1, opacity: 1, y: 0 }}
                exit={{ scale: 0.9, opacity: 0, y: 20 }}
-               className="w-full max-w-md !bg-zinc-900/95 !backdrop-blur-3xl !rounded-[28px] p-6 shadow-2xl border border-white/10"
+               className="w-full max-w-md max-h-[90vh] overflow-y-auto overscroll-contain touch-pan-y !bg-zinc-900/95 !backdrop-blur-3xl !rounded-[28px] p-6 shadow-2xl border border-white/10"
+               style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
                onClick={e => e.stopPropagation()}
              >
                 <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-5 opacity-50" />
@@ -8221,7 +8218,10 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                 </div>
 
                 {/* DAFTAR CHECKLIST KARYAWAN */}
-                <div className="flex-1 min-h-[180px] max-h-[300px] overflow-y-auto space-y-1.5 pr-1 border-y border-white/10 py-2.5">
+                <div
+                  className="flex-1 min-h-[160px] max-h-[300px] overflow-y-auto overscroll-contain touch-pan-y space-y-1.5 pr-1 border-y border-white/10 py-2.5"
+                  style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
+                >
                   {filteredCandidates.length > 0 ? (
                     filteredCandidates.map((emp: any) => {
                       const isChecked = Object.prototype.hasOwnProperty.call(
@@ -8354,7 +8354,8 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
               initial={{ scale: 0.9, opacity: 0, y: 20 }}
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.9, opacity: 0, y: 20 }}
-              className="w-full max-w-sm !bg-zinc-900/95 !backdrop-blur-3xl !rounded-[28px] p-6 shadow-2xl border border-amber-500/20"
+              className="w-full max-w-sm max-h-[90vh] overflow-y-auto overscroll-contain touch-pan-y !bg-zinc-900/95 !backdrop-blur-3xl !rounded-[28px] p-6 shadow-2xl border border-amber-500/20"
+              style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
               onClick={e => e.stopPropagation()}
             >
               <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-5 opacity-50" />
@@ -8461,7 +8462,8 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
               initial={{ scale: 0.9, opacity: 0, y: 20 }}
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.9, opacity: 0, y: 20 }}
-              className="w-full max-w-sm !bg-zinc-900/95 !backdrop-blur-3xl !rounded-[28px] p-6 shadow-2xl border border-emerald-500/20"
+              className="w-full max-w-sm max-h-[90vh] overflow-y-auto overscroll-contain touch-pan-y !bg-zinc-900/95 !backdrop-blur-3xl !rounded-[28px] p-6 shadow-2xl border border-emerald-500/20"
+              style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
               onClick={e => e.stopPropagation()}
             >
               <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-5 opacity-50" />
@@ -8556,7 +8558,8 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
               animate={{ scale: 1, y: 0 }}
               exit={{ scale: 0.92, y: 20 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[440px] bg-zinc-900/95 border border-white/15 rounded-[36px] p-6 shadow-2xl space-y-5 relative overflow-hidden my-auto"
+              className="w-full max-w-[440px] max-h-[90vh] overflow-y-auto overscroll-contain touch-pan-y bg-zinc-900/95 border border-white/15 rounded-[36px] p-6 shadow-2xl space-y-5 relative my-auto"
+              style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
             >
               <div className="flex items-start justify-between gap-3">
                 <div>

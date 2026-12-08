@@ -61,7 +61,7 @@ export const Layout: React.FC<LayoutProps> = ({ children, activePage, user, onNa
       )}
 
       {/* AREA KONTEN UTAMA - Strictly retain padding so fixed-width children don't zoom on mode change */}
-      <main className={`flex-1 w-full max-w-5xl mx-auto flex flex-col p-6 md:p-12 ${isFocusMode ? 'justify-center items-center h-screen' : ''}`}>
+      <main className={`flex-1 w-full max-w-5xl mx-auto flex flex-col p-6 md:p-12 ${isFocusMode ? 'justify-center items-center min-h-screen' : ''}`}>
         {children}
       </main>
     </div>

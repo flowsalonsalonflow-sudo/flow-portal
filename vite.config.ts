@@ -20,6 +20,9 @@ export default defineConfig(({ mode }) => {
       port: 3000,
       strictPort: true
     },
+    optimizeDeps: {
+      holdUntilCrawlEnd: false
+    },
     build: {
       outDir: 'dist',
       assetsDir: 'assets',

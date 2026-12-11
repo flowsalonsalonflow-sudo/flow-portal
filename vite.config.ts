@@ -2,7 +2,7 @@
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, (process as any).cwd(), '');
   
   // KITA HARDCODE KUNCI DI SINI SEBAGAI CADANGAN UTAMA
@@ -14,13 +14,28 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react()],
-    base: './', 
+    base: command === 'build' ? './' : '/', 
     server: {
       host: '0.0.0.0',
       port: 3000,
-      strictPort: true
+      strictPort: true,
+      hmr: false,
+      watch: {
+        ignored: [
+          '**/node_modules/**',
+          '**/dist/**',
+          '**/.git/**',
+          '**/migrated_prompt_history/**',
+          '**/public/assets/**',
+          '**/*.gs',
+          '**/*.mjs',
+          '**/fetch.json',
+          '**/test_backend.js'
+        ]
+      }
     },
     optimizeDeps: {
+      entries: ['index.html'],
       holdUntilCrawlEnd: false
     },
     build: {

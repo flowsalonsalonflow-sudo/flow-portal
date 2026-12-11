@@ -150,7 +150,7 @@ export function expandDateRange(startDateStr, endDateStr) {
 
   const dates = [];
   const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-  const maxDays = 62;
+  const maxDays = 120;
   while (cursor.getTime() <= end.getTime() && dates.length < maxDays) {
     dates.push(new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate()));
     cursor.setDate(cursor.getDate() + 1);
@@ -227,6 +227,189 @@ function parseKomisiHtmlTable(html) {
 }
 
 /**
+ * Parse tabel HTML sederhana (Promo / Paket Layanan) dengan >= 3 kolom
+ */
+function parseGenericHtmlTable(html) {
+  const rows = [];
+  if (!html) return rows;
+  const theadMatch = html.match(/<thead[\s\S]*?<\/thead>/i);
+  let headers = [];
+  if (theadMatch) {
+    const thMatches = theadMatch[0].match(/<th[^>]*>[\s\S]*?<\/th>/gi) || [];
+    headers = thMatches.map((th) => decodeHtmlText(th).toLowerCase());
+  }
+  const tbodyMatch = html.match(/<tbody[\s\S]*?<\/tbody>/i);
+  const bodyHtml = tbodyMatch ? tbodyMatch[0] : html;
+  const trMatches = bodyHtml.match(/<tr[^>]*>[\s\S]*?<\/tr>/gi) || [];
+  for (const tr of trMatches) {
+    const tdMatches = tr.match(/<td[^>]*>[\s\S]*?<\/td>/gi) || [];
+    if (tdMatches.length < 3) continue;
+    const cells = tdMatches.map((td) => decodeHtmlText(td));
+    rows.push({ headers, cells });
+  }
+  return rows;
+}
+
+function parsePeriodeRange(periodeStr) {
+  const s = String(periodeStr || '').trim();
+  const matches = s.match(/\d{4}-\d{2}-\d{2}/g);
+  if (matches && matches.length >= 2) {
+    return { startDate: matches[0], endDate: matches[1] };
+  }
+  if (matches && matches.length === 1) {
+    return { startDate: matches[0], endDate: matches[0] };
+  }
+  return { startDate: '', endDate: '' };
+}
+
+function resolveKlutoHref(baseUrl, rawHref) {
+  if (!rawHref) return '';
+  const clean = String(rawHref).replace(/&amp;/g, '&').trim();
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (clean.startsWith('/')) return `${baseUrl}${clean}`;
+  if (clean.startsWith('boss/')) return `${baseUrl}/${clean}`;
+  if (clean.startsWith('?')) return `${baseUrl}/boss/index${clean}`;
+  return `${baseUrl}/boss/${clean.replace(/^\.\//, '')}`;
+}
+
+function discoverMarketingLinks(dashHtml, baseUrl) {
+  const result = { promoUrl: '', paketUrl: '' };
+  if (!dashHtml) return result;
+  const linkRegex = /<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = linkRegex.exec(dashHtml)) !== null) {
+    const href = m[1].trim();
+    const label = decodeHtmlText(m[2]).toLowerCase();
+    if (!href || href === '#' || href.startsWith('javascript:')) continue;
+    if (!result.promoUrl && (label === 'promo' || label === 'master data promo')) {
+      result.promoUrl = resolveKlutoHref(baseUrl, href);
+    }
+    if (!result.paketUrl && (label === 'paket layanan' || label === 'master paket layanan')) {
+      result.paketUrl = resolveKlutoHref(baseUrl, href);
+    }
+  }
+  return result;
+}
+
+async function fetchKlutoMarketingList({ baseUrl, cookieHeader, pageUrl, fallbackUrls, kind, branchName }) {
+  const ua = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36';
+  const candidates = [pageUrl, ...(fallbackUrls || [])].filter(Boolean);
+  const items = [];
+
+  for (const url of candidates) {
+    try {
+      const resp = await fetch(url, { headers: { Cookie: cookieHeader, 'User-Agent': ua } });
+      if (!resp.ok) continue;
+      const html = await resp.text();
+      if (!html || html.length < 200) continue;
+
+      // Cek apakah halaman memuat DataTable via AJAX endpoint (contoh: pages/marketing/promo/data_table.php)
+      const ajaxMatch = html.match(/["']([^"']*pages\/[^"']*(?:data_table|data|list|get)[^"']*\.php[^"']*)["']/i);
+      if (ajaxMatch) {
+        const ajaxRaw = ajaxMatch[1];
+        const ajaxBase = resolveKlutoHref(baseUrl, ajaxRaw);
+        const sep = ajaxBase.includes('?') ? '&' : '?';
+        const ajaxUrl = `${ajaxBase}${sep}length=500&start=0`;
+        try {
+          const ajaxResp = await fetch(ajaxUrl, { headers: { Cookie: cookieHeader, 'User-Agent': ua } });
+          const ajaxText = await ajaxResp.text();
+          if (ajaxText.trim().startsWith('{') || ajaxText.trim().startsWith('[')) {
+            const parsed = JSON.parse(ajaxText);
+            const rows = Array.isArray(parsed?.data) ? parsed.data : Array.isArray(parsed) ? parsed : [];
+            for (const row of rows) {
+              let nama = '';
+              let periode = '';
+              let status = '';
+              if (Array.isArray(row)) {
+                nama = decodeHtmlText(row[1] || row[0] || '');
+                periode = decodeHtmlText(row[2] || '');
+                status = decodeHtmlText(row[3] || '');
+              } else if (row && typeof row === 'object') {
+                nama = decodeHtmlText(
+                  row.nama_promo || row.promo_nama || row.nama_paket || row.package_name || row.nama || row.name || ''
+                );
+                periode = decodeHtmlText(
+                  row.periode ||
+                    row.periode_promo ||
+                    (row.tgl_mulai && row.tgl_berakhir ? `${row.tgl_mulai} - ${row.tgl_berakhir}` : '') ||
+                    (row.start_date && row.end_date ? `${row.start_date} - ${row.end_date}` : '')
+                );
+                status = decodeHtmlText(row.status || row.status_label || (row.is_active === 1 || row.status === 'y' ? 'Aktif' : ''));
+              }
+              if (!nama) continue;
+              const { startDate, endDate } = parsePeriodeRange(periode);
+              const isActive = /aktif|active|^y$|^1$/i.test(status) && !/nonaktif|tidak aktif|berakhir|expired/i.test(status);
+              items.push({
+                id: `${kind}__${branchName.toLowerCase()}__${nama.toLowerCase()}`,
+                kind,
+                nama,
+                periode,
+                startDate,
+                endDate,
+                status: status || (isActive ? 'Aktif' : 'Berakhir'),
+                isActive,
+                cabang: branchName
+              });
+            }
+            if (items.length > 0) return items;
+          } else {
+            const tblRows = parseGenericHtmlTable(ajaxText);
+            for (const r of tblRows) {
+              const nama = r.cells[1] || '';
+              const periode = r.cells[2] || '';
+              const status = r.cells[3] || '';
+              if (!nama || /no data|tidak ada data/i.test(nama)) continue;
+              const { startDate, endDate } = parsePeriodeRange(periode);
+              const isActive = /aktif|active/i.test(status) && !/nonaktif|tidak aktif|berakhir/i.test(status);
+              items.push({
+                id: `${kind}__${branchName.toLowerCase()}__${nama.toLowerCase()}`,
+                kind,
+                nama,
+                periode,
+                startDate,
+                endDate,
+                status: status || (isActive ? 'Aktif' : 'Berakhir'),
+                isActive,
+                cabang: branchName
+              });
+            }
+            if (items.length > 0) return items;
+          }
+        } catch (_) {}
+      }
+
+      // Fallback: parse tabel HTML langsung di halaman
+      const directRows = parseGenericHtmlTable(html);
+      for (const r of directRows) {
+        const idxNama = r.headers.findIndex((h) => /nama\s*promo|nama\s*paket|nama/i.test(h));
+        const idxPeriode = r.headers.findIndex((h) => /periode/i.test(h));
+        const idxStatus = r.headers.findIndex((h) => /status/i.test(h));
+        const nama = r.cells[idxNama !== -1 ? idxNama : 1] || '';
+        const periode = r.cells[idxPeriode !== -1 ? idxPeriode : 2] || '';
+        const status = r.cells[idxStatus !== -1 ? idxStatus : 3] || '';
+        if (!nama || /no data|tidak ada data/i.test(nama)) continue;
+        const { startDate, endDate } = parsePeriodeRange(periode);
+        const isActive = /aktif|active/i.test(status) && !/nonaktif|tidak aktif|berakhir/i.test(status);
+        items.push({
+          id: `${kind}__${branchName.toLowerCase()}__${nama.toLowerCase()}`,
+          kind,
+          nama,
+          periode,
+          startDate,
+          endDate,
+          status: status || (isActive ? 'Aktif' : 'Berakhir'),
+          isActive,
+          cabang: branchName
+        });
+      }
+      if (items.length > 0) return items;
+    } catch (_) {}
+  }
+
+  return items;
+}
+
+/**
  * Jalankan penarikan otomatis dari https://my.kluto.id via Direct HTTP API
  */
 export async function runKlutoSync(options = {}) {
@@ -241,6 +424,9 @@ export async function runKlutoSync(options = {}) {
   const username = options.username || process.env.KLUTO_USERNAME || '';
   const password = options.password || process.env.KLUTO_PASSWORD || '';
   const baseUrl = (process.env.KLUTO_BASE_URL || 'https://my.kluto.id').replace(/\/$/, '');
+  const includeFullTransactions = options.includeFullTransactions !== false;
+  const includeMarketing = options.includeMarketing !== false;
+  const skipKomisi = options.skipKomisi === true;
 
   if (!username || !password) {
     throw new Error('KLUTO_USERNAME dan KLUTO_PASSWORD belum diatur di file .env VPS.');
@@ -302,6 +488,7 @@ export async function runKlutoSync(options = {}) {
   });
   cookieHeader = mergeCookies(cookieHeader, extractSetCookies(dashResp.headers));
   const dashHtml = await dashResp.text();
+  const marketingLinks = discoverMarketingLinks(dashHtml, baseUrl);
 
   const branchList = [];
   const storeSelectMatch = dashHtml.match(/<select[^>]*gantiStore[^>]*>([\s\S]*?)<\/select>/i);
@@ -352,6 +539,7 @@ export async function runKlutoSync(options = {}) {
 
   const combinedImportKomisi = [];
   const combinedTransaksiProd = [];
+  const combinedFullTransactions = [];
   const dayResults = [];
 
   // 4. Loop setiap tanggal dalam rentang periode
@@ -374,76 +562,77 @@ export async function runKlutoSync(options = {}) {
 
     const aggregatedKomisiMap = new Map();
     const dayTransaksiProdMap = new Map();
+    const dayFullTrxMap = new Map();
 
     for (const branch of branchList) {
       const cleanBranchName = branch.cleanName;
       await switchBranchSession(branch);
 
-      // A. Tarik Report Komisi langsung dari data.php?start=YYYY-MM-DD&end=YYYY-MM-DD
-      const komisiUrl = `${baseUrl}/boss/pages/report/report-komisi/data.php?start=${yyyymmdd}&end=${yyyymmdd}`;
-      const komResp = await fetch(komisiUrl, {
-        headers: {
-          Cookie: cookieHeader,
-          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36'
-        }
-      });
-      const komHtml = await komResp.text();
-      const parsedRows = parseKomisiHtmlTable(komHtml);
-
       let branchKomisiCount = 0;
-      for (const r of parsedRows) {
-        const { headers, cells } = r;
-        if (!cells || cells.length < 6) continue;
-        if (/no data|tidak ada data|kosong|^total$/i.test(cells[0])) continue;
+      if (!skipKomisi) {
+        // A. Tarik Report Komisi langsung dari data.php?start=YYYY-MM-DD&end=YYYY-MM-DD
+        const komisiUrl = `${baseUrl}/boss/pages/report/report-komisi/data.php?start=${yyyymmdd}&end=${yyyymmdd}`;
+        const komResp = await fetch(komisiUrl, {
+          headers: {
+            Cookie: cookieHeader,
+            'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36'
+          }
+        });
+        const komHtml = await komResp.text();
+        const parsedRows = parseKomisiHtmlTable(komHtml);
 
-        // Struktur standar Report Komisi Kluto:
-        // [0] No | [1] ID Pegawai | [2] Pegawai | [3] Jml Transaksi | [4] Jml Layanan | [5] Jam Kerja | [6] Omzet Bruto | [7] Omzet Netto | [8] Komisi
-        const idxIdPegawai = headers.findIndex((h) => /id\s*pegawai|id\s*staff/i.test(h));
-        const idxNama = headers.findIndex(
-          (h) => !/id/i.test(h) && /pegawai|nama|staff|karyawan/i.test(h)
-        );
-        const idxJmlTrx = headers.findIndex((h) => /jml\s*transaksi|jumlah\s*transaksi/i.test(h));
-        const idxJmlLay = headers.findIndex((h) => /jml\s*layanan|jumlah\s*layanan/i.test(h));
-        const idxBruto = headers.findIndex((h) => /omzet\s*bruto|omset\s*bruto|bruto/i.test(h));
-        const idxNetto = headers.findIndex((h) => /omzet\s*netto|omset\s*netto|netto/i.test(h));
-        const idxKomisi = headers.findIndex((h) => /^komisi$/i.test(h));
+        for (const r of parsedRows) {
+          const { headers, cells } = r;
+          if (!cells || cells.length < 6) continue;
+          if (/no data|tidak ada data|kosong|^total$/i.test(cells[0])) continue;
 
-        const idPegawai = String(cells[idxIdPegawai !== -1 ? idxIdPegawai : 1] || '').trim();
-        const nama = cleanStaffName(cells[idxNama !== -1 ? idxNama : 2] || '');
-        if (!nama || /^total|grand total$/i.test(nama)) continue;
+          const idxIdPegawai = headers.findIndex((h) => /id\s*pegawai|id\s*staff/i.test(h));
+          const idxNama = headers.findIndex(
+            (h) => !/id/i.test(h) && /pegawai|nama|staff|karyawan/i.test(h)
+          );
+          const idxJmlTrx = headers.findIndex((h) => /jml\s*transaksi|jumlah\s*transaksi/i.test(h));
+          const idxJmlLay = headers.findIndex((h) => /jml\s*layanan|jumlah\s*layanan/i.test(h));
+          const idxBruto = headers.findIndex((h) => /omzet\s*bruto|omset\s*bruto|bruto/i.test(h));
+          const idxNetto = headers.findIndex((h) => /omzet\s*netto|omset\s*netto|netto/i.test(h));
+          const idxKomisi = headers.findIndex((h) => /^komisi$/i.test(h));
 
-        const jmlTransaksi = cleanRupiah(cells[idxJmlTrx !== -1 ? idxJmlTrx : 3]);
-        const jmlLayanan = cleanRupiah(cells[idxJmlLay !== -1 ? idxJmlLay : 4]);
-        const omzetBruto = cleanRupiah(cells[idxBruto !== -1 ? idxBruto : 6]);
-        const omzetNetto = cleanRupiah(cells[idxNetto !== -1 ? idxNetto : 7]);
-        const komisiVal = cleanRupiah(cells[idxKomisi !== -1 ? idxKomisi : 8]);
+          const idPegawai = String(cells[idxIdPegawai !== -1 ? idxIdPegawai : 1] || '').trim();
+          const nama = cleanStaffName(cells[idxNama !== -1 ? idxNama : 2] || '');
+          if (!nama || /^total|grand total$/i.test(nama)) continue;
 
-        if (omzetBruto === 0 && omzetNetto === 0 && komisiVal === 0 && jmlTransaksi === 0) continue;
+          const jmlTransaksi = cleanRupiah(cells[idxJmlTrx !== -1 ? idxJmlTrx : 3]);
+          const jmlLayanan = cleanRupiah(cells[idxJmlLay !== -1 ? idxJmlLay : 4]);
+          const omzetBruto = cleanRupiah(cells[idxBruto !== -1 ? idxBruto : 6]);
+          const omzetNetto = cleanRupiah(cells[idxNetto !== -1 ? idxNetto : 7]);
+          const komisiVal = cleanRupiah(cells[idxKomisi !== -1 ? idxKomisi : 8]);
 
-        const mapKey = `${yyyymmdd}__${cleanBranchName.toLowerCase()}__${idPegawai || nama.toLowerCase()}`;
-        const existing = aggregatedKomisiMap.get(mapKey) || {
-          tanggal: mmddyyyy,
-          tanggalISO: yyyymmdd,
-          cabang: cleanBranchName,
-          id_pegawai: idPegawai,
-          pegawai: nama,
-          nama,
-          jml_transaksi: 0,
-          jml_layanan: 0,
-          omzet_bruto: 0,
-          omzet_netto: 0,
-          omset: 0,
-          komisi: 0
-        };
-        if (!existing.id_pegawai && idPegawai) existing.id_pegawai = idPegawai;
-        existing.jml_transaksi += jmlTransaksi;
-        existing.jml_layanan += jmlLayanan;
-        existing.omzet_bruto += omzetBruto;
-        existing.omzet_netto += omzetNetto;
-        existing.omset += omzetNetto || omzetBruto;
-        existing.komisi += komisiVal;
-        aggregatedKomisiMap.set(mapKey, existing);
-        branchKomisiCount++;
+          if (omzetBruto === 0 && omzetNetto === 0 && komisiVal === 0 && jmlTransaksi === 0) continue;
+
+          const mapKey = `${yyyymmdd}__${cleanBranchName.toLowerCase()}__${idPegawai || nama.toLowerCase()}`;
+          const existing = aggregatedKomisiMap.get(mapKey) || {
+            tanggal: mmddyyyy,
+            tanggalISO: yyyymmdd,
+            cabang: cleanBranchName,
+            id_pegawai: idPegawai,
+            pegawai: nama,
+            nama,
+            jml_transaksi: 0,
+            jml_layanan: 0,
+            omzet_bruto: 0,
+            omzet_netto: 0,
+            omset: 0,
+            komisi: 0
+          };
+          if (!existing.id_pegawai && idPegawai) existing.id_pegawai = idPegawai;
+          existing.jml_transaksi += jmlTransaksi;
+          existing.jml_layanan += jmlLayanan;
+          existing.omzet_bruto += omzetBruto;
+          existing.omzet_netto += omzetNetto;
+          existing.omset += omzetNetto || omzetBruto;
+          existing.komisi += komisiVal;
+          aggregatedKomisiMap.set(mapKey, existing);
+          branchKomisiCount++;
+        }
       }
 
       // B. Tarik Report Transaksi Produk langsung dari JSON API data_table.php
@@ -457,12 +646,18 @@ export async function runKlutoSync(options = {}) {
       const prodJson = await prodResp.json().catch(() => ({ data: [] }));
       const prodRows = Array.isArray(prodJson?.data) ? prodJson.data : [];
 
+      const productSignatureSet = new Set();
       let branchProdCount = 0;
       for (const trx of prodRows) {
-        // Lewati transaksi yang berstatus Void ('n')
-        if (String(trx.service_status || 'y').toLowerCase() === 'n') continue;
         const noInvoice = String(trx.service_no_inv || '').trim();
         const items = Array.isArray(trx.items) ? trx.items : [];
+        for (const item of items) {
+          const nm = decodeHtmlText(item.barang_nama || item.package_name || '').toLowerCase();
+          if (nm) productSignatureSet.add(`${noInvoice.toLowerCase()}__${nm}`);
+        }
+
+        // Lewati transaksi yang berstatus Void ('n') untuk sheet Transaksi Prod
+        if (String(trx.service_status || 'y').toLowerCase() === 'n') continue;
 
         for (let i = 0; i < items.length; i++) {
           const item = items[i];
@@ -472,7 +667,6 @@ export async function runKlutoSync(options = {}) {
           const qty = cleanRupiah(item.service_qty) || 1;
           const harga = cleanRupiah(item.harga_item);
 
-          // Hanya masukkan transaksi produk yang ada nama pegawainya (terapis_name)
           if (!itemName || !staffName) continue;
 
           const prodKey = `${yyyymmdd}__${cleanBranchName.toLowerCase()}__${noInvoice}__${i}__${staffName.toLowerCase()}__${itemName.toLowerCase()}`;
@@ -500,23 +694,142 @@ export async function runKlutoSync(options = {}) {
         }
       }
 
+      // C. Tarik Seluruh Transaksi Lengkap (Layanan + Produk + Paket + Void + Customer + Potongan Promo) untuk Radar Owner
+      let branchFullCount = 0;
+      let branchVoidCount = 0;
+      if (includeFullTransactions) {
+        try {
+          const fullUrl = `${baseUrl}/boss/pages/report/report-transaksi/data_table.php?mulai=${yyyymmdd}&akhir=${yyyymmdd}&length=2147483647`;
+          const fullResp = await fetch(fullUrl, {
+            headers: {
+              Cookie: cookieHeader,
+              'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36'
+            }
+          });
+          const fullJson = await fullResp.json().catch(() => ({ data: [] }));
+          const fullRows = Array.isArray(fullJson?.data) ? fullJson.data : [];
+
+          for (const trx of fullRows) {
+            const noInvoice = String(trx.service_no_inv || trx.no_invoice || '').trim();
+            if (!noInvoice) continue;
+            const isVoid = String(trx.service_status || 'y').toLowerCase() === 'n';
+            if (isVoid) branchVoidCount++;
+
+            const rawItems = Array.isArray(trx.items) ? trx.items : [];
+            const mappedItems = rawItems
+              .map((item) => {
+                const pkgName = decodeHtmlText(item.package_name || item.paket_nama || '');
+                const barangName = decodeHtmlText(item.barang_nama || item.layanan_nama || item.item_nama || '');
+                const nama = pkgName || barangName;
+                if (!nama) return null;
+                const sku = String(item.barang_kode || item.sku || '').trim();
+                const terapis = cleanStaffName(item.terapis_name || item.pegawai_nama || '');
+                const qty = cleanRupiah(item.service_qty ?? item.qty) || 1;
+                const hargaItem = cleanRupiah(item.harga_item ?? item.harga ?? 0);
+                const diskonItem = cleanRupiah(item.diskon_item ?? item.potongan ?? 0);
+                const subtotal = cleanRupiah(item.subtotal ?? item.total_harga) || qty * hargaItem;
+
+                const sig = `${noInvoice.toLowerCase()}__${nama.toLowerCase()}`;
+                const rawItemType = String(item.item_type || item.tipe || item.jenis || '').toLowerCase();
+                let tipe = 'layanan';
+                if (pkgName || rawItemType.includes('pack') || rawItemType.includes('paket') || item.package_id) {
+                  tipe = 'paket';
+                } else if (productSignatureSet.has(sig) || rawItemType.includes('prod')) {
+                  tipe = 'produk';
+                }
+
+                return {
+                  nama,
+                  sku,
+                  tipe,
+                  terapis,
+                  qty,
+                  harga_item: hargaItem,
+                  diskon_item: diskonItem,
+                  subtotal
+                };
+              })
+              .filter(Boolean);
+
+            const sumItems = mappedItems.reduce((s, it) => s + (Number(it.subtotal) || 0), 0);
+            const totalHarga = cleanRupiah(trx.total_harga ?? trx.service_total_harga ?? trx.subtotal) || sumItems;
+            const totalPotongan = cleanRupiah(
+              trx.total_potongan ?? trx.service_diskon ?? trx.diskon ?? trx.potongan ?? trx.promo_diskon ?? 0
+            );
+            const rawBayar = cleanRupiah(trx.total_bayar ?? trx.grand_total ?? trx.service_total ?? trx.total ?? 0);
+            const totalBayar = rawBayar > 0 ? rawBayar : Math.max(0, totalHarga - totalPotongan);
+            const dp = cleanRupiah(trx.dp ?? trx.service_dp ?? 0);
+            const tips = cleanRupiah(trx.tips ?? trx.service_tips ?? 0);
+
+            const rawVisit = decodeHtmlText(
+              trx.kunjungan || trx.visit_type || trx.customer_visit || trx.status_kunjungan || trx.tipe_customer || ''
+            );
+            let kunjungan = '';
+            if (/baru|new|first/i.test(rawVisit)) kunjungan = 'Baru';
+            else if (/kembali|repeat|lama|return/i.test(rawVisit)) kunjungan = 'Kembali';
+
+            const customerNama = decodeHtmlText(trx.customer_nama || trx.customer_name || trx.pelanggan || '');
+            const customerHp = String(
+              trx.customer_telp || trx.customer_hp || trx.customer_no_hp || trx.telp || trx.no_hp || ''
+            )
+              .replace(/[^\d+]/g, '')
+              .trim();
+            const kasir = decodeHtmlText(trx.pegawai_nama || trx.kasir_nama || trx.user_nama || '');
+            const pembayaran = decodeHtmlText(trx.pembayaran_nama || trx.payment_name || trx.pembayaran || '');
+            const promoNama = decodeHtmlText(
+              trx.promo_nama || trx.nama_promo || trx.voucher_nama || trx.promo || ''
+            );
+            const waktu = String(trx.service_tgl || trx.tanggal || trx.created_at || '').trim();
+
+            const trxKey = `${cleanBranchName.toLowerCase()}__${noInvoice.toLowerCase()}`;
+            dayFullTrxMap.set(trxKey, {
+              id: trxKey,
+              no_invoice: noInvoice,
+              tanggal: mmddyyyy,
+              tanggalISO: yyyymmdd,
+              waktu,
+              cabang: cleanBranchName,
+              status: isVoid ? 'void' : 'valid',
+              total_harga: totalHarga,
+              total_potongan: totalPotongan,
+              total_bayar: totalBayar,
+              dp,
+              tips,
+              pembayaran,
+              customer_nama: customerNama,
+              customer_hp: customerHp,
+              kunjungan,
+              kasir,
+              promo_nama: promoNama,
+              items: mappedItems
+            });
+            branchFullCount++;
+          }
+        } catch (fullErr) {
+          log(`[${cleanBranchName} - ${ddmmyyyy}] Peringatan tarik full transaksi: ${fullErr.message}`);
+        }
+      }
+
       log(
-        `[${cleanBranchName} - ${ddmmyyyy}] ${branchKomisiCount} komisi pegawai, ${branchProdCount} item produk.`
+        `[${cleanBranchName} - ${ddmmyyyy}] ${branchKomisiCount} komisi, ${branchProdCount} produk, ${branchFullCount} trx lengkap (${branchVoidCount} void).`
       );
     }
 
     const dayKomisiList = Array.from(aggregatedKomisiMap.values());
     const dayProdukList = Array.from(dayTransaksiProdMap.values());
+    const dayFullList = Array.from(dayFullTrxMap.values());
 
     combinedImportKomisi.push(...dayKomisiList);
     combinedTransaksiProd.push(...dayProdukList);
+    combinedFullTransactions.push(...dayFullList);
 
     const dayPayload = {
       tanggal: mmddyyyy,
       tanggalISO: yyyymmdd,
       tanggalDisplay: ddmmyyyy,
       importKomisi: dayKomisiList,
-      transaksiProd: dayProdukList
+      transaksiProd: dayProdukList,
+      fullTransactions: dayFullList
     };
     dayResults.push(dayPayload);
 
@@ -525,8 +838,55 @@ export async function runKlutoSync(options = {}) {
     }
   }
 
+  // 5. Tarik Master Promo & Master Paket Layanan aktif per cabang (1x di akhir sync)
+  const promosMap = new Map();
+  const packagesMap = new Map();
+  if (includeMarketing) {
+    log('Membaca Master Data Promo & Paket Layanan aktif dari Kluto Marketing...');
+    for (const branch of branchList) {
+      try {
+        await switchBranchSession(branch);
+        const branchPromos = await fetchKlutoMarketingList({
+          baseUrl,
+          cookieHeader,
+          pageUrl: marketingLinks.promoUrl,
+          fallbackUrls: [
+            `${baseUrl}/boss/index?page=promo`,
+            `${baseUrl}/boss/index?page=master-promo`,
+            `${baseUrl}/boss/index?page=marketing-promo`
+          ],
+          kind: 'promo',
+          branchName: branch.cleanName
+        });
+        for (const p of branchPromos) promosMap.set(p.id, p);
+
+        const branchPackages = await fetchKlutoMarketingList({
+          baseUrl,
+          cookieHeader,
+          pageUrl: marketingLinks.paketUrl,
+          fallbackUrls: [
+            `${baseUrl}/boss/index?page=paket-layanan`,
+            `${baseUrl}/boss/index?page=master-paket`,
+            `${baseUrl}/boss/index?page=package`
+          ],
+          kind: 'paket',
+          branchName: branch.cleanName
+        });
+        for (const pk of branchPackages) packagesMap.set(pk.id, pk);
+      } catch (mErr) {
+        log(`[${branch.cleanName}] Peringatan baca Promo/Paket: ${mErr.message}`);
+      }
+    }
+    log(
+      `Ditemukan ${promosMap.size} data Promo & ${packagesMap.size} data Paket Layanan dari Kluto Marketing.`
+    );
+  }
+
+  const promos = Array.from(promosMap.values());
+  const packages = Array.from(packagesMap.values());
+
   log(
-    `=== SELESAI TOTAL (${targetDates.length} Hari): ${combinedImportKomisi.length} baris Import Komisi & ${combinedTransaksiProd.length} baris Transaksi Produk ===`
+    `=== SELESAI TOTAL (${targetDates.length} Hari): ${combinedImportKomisi.length} Komisi, ${combinedTransaksiProd.length} Produk, ${combinedFullTransactions.length} Transaksi Lengkap ===`
   );
 
   return {
@@ -538,6 +898,9 @@ export async function runKlutoSync(options = {}) {
     totalDays: targetDates.length,
     importKomisi: combinedImportKomisi,
     transaksiProd: combinedTransaksiProd,
+    fullTransactions: combinedFullTransactions,
+    promos,
+    packages,
     dayResults,
     logs
   };

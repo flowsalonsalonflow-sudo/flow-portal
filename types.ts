@@ -81,11 +81,25 @@ export interface MateriItem {
   isi: string;
 }
 
-export const canAccessHRHub = (user?: User | null): boolean => {
-  if (!user || !user.jabatan) return false;
-  const roles = user.jabatan
+export const parseUserRoles = (user?: User | null): string[] => {
+  if (!user || !user.jabatan) return [];
+  return String(user.jabatan)
     .split(',')
-    .map((r) => r.trim().toLowerCase().replace(/\s+/g, '-'));
-  return roles.includes('hr-hub');
+    .map((r) => r.trim().toLowerCase().replace(/\s+/g, '-'))
+    .filter(Boolean);
+};
+
+export const isOwner = (user?: User | null): boolean => {
+  const roles = parseUserRoles(user);
+  return roles.includes('owner');
+};
+
+export const canAccessRadar = (user?: User | null): boolean => {
+  return isOwner(user);
+};
+
+export const canAccessHRHub = (user?: User | null): boolean => {
+  const roles = parseUserRoles(user);
+  return roles.includes('hr-hub') || roles.includes('owner');
 };
 

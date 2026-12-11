@@ -20,6 +20,7 @@ import zlib from 'zlib';
 import { exec } from 'child_process';
 import { fileURLToPath } from 'url';
 import { runKlutoSync } from './kluto-bot.mjs';
+import { createRadarManager } from './radar-engine.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -56,6 +57,71 @@ const KLUTO_LOG_FILE = path.join(DATA_DIR, 'kluto-sync-log.json');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+const radarManager = createRadarManager(DATA_DIR);
+const ownerCheckCache = new Map();
+
+function hasOwnerRoleStr(jabatan) {
+  if (!jabatan) return false;
+  const roles = String(jabatan)
+    .split(',')
+    .map((r) => r.trim().toLowerCase().replace(/\s+/g, '-'))
+    .filter(Boolean);
+  return roles.includes('owner');
+}
+
+async function verifyOwnerEmailOnVps(rawEmail) {
+  const emailLow = String(rawEmail || '').toLowerCase().trim();
+  if (!emailLow || !emailLow.includes('@')) return false;
+
+  // 1. Cek override lokal VPS terlebih dahulu
+  const ov = dbCache?.employeeOverrides?.[`e:${emailLow}`];
+  if (ov && ov.jabatan !== undefined) {
+    return hasOwnerRoleStr(ov.jabatan);
+  }
+
+  // 2. Cek initialDataByEmail cache
+  const initData = dbCache?.initialDataByEmail?.[emailLow];
+  if (initData?.userProfile?.jabatan) {
+    return hasOwnerRoleStr(initData.userProfile.jabatan);
+  }
+
+  // 3. Cek addedEmployees
+  if (Array.isArray(dbCache?.addedEmployees)) {
+    const added = dbCache.addedEmployees.find(
+      (u) => String(u.email || '').toLowerCase().trim() === emailLow
+    );
+    if (added && added.jabatan) return hasOwnerRoleStr(added.jabatan);
+  }
+
+  // 4. Cek salaryCache get_all_history
+  for (const k of Object.keys(dbCache?.salaryCache || {})) {
+    if (!k.startsWith('get_all_history')) continue;
+    const payload = dbCache.salaryCache[k];
+    const list = Array.isArray(payload?.karyawan)
+      ? payload.karyawan
+      : Array.isArray(payload?.users)
+      ? payload.users
+      : [];
+    const found = list.find((u) => String(u.email || u.Email || '').toLowerCase().trim() === emailLow);
+    if (found) return hasOwnerRoleStr(found.jabatan || found.Jabatan || '');
+  }
+
+  // 5. Fallback memoized lookup ke GAS saat cache baru cold-boot
+  const cached = ownerCheckCache.get(emailLow);
+  if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
+    return cached.isOwner;
+  }
+  try {
+    const resp = await fetch(`${GAS_URL}?action=get_initial_data&email=${encodeURIComponent(emailLow)}`);
+    const json = await resp.json().catch(() => null);
+    const ok = Boolean(json?.userProfile && hasOwnerRoleStr(json.userProfile.jabatan));
+    ownerCheckCache.set(emailLow, { isOwner: ok, ts: Date.now() });
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
 
 let dbCache = {
   lastSyncedAt: null,
@@ -427,6 +493,9 @@ async function executeKlutoSyncJob(jobOpts = {}) {
     const result = await runKlutoSync({
       startDateStr: startStr,
       endDateStr: endStr,
+      includeFullTransactions: true,
+      includeMarketing: true,
+      skipKomisi: opts.radarOnly === true,
       onLog: (line) => {
         klutoSyncStatus.logs.push(line);
         if (klutoSyncStatus.logs.length > 150) klutoSyncStatus.logs.shift();
@@ -441,8 +510,20 @@ async function executeKlutoSyncJob(jobOpts = {}) {
       }
     });
 
-    // Kirim seluruh hasil tarikan rentang tanggal ke Google Sheets dalam 1x Batch Write (bebas timeout / anti terlewat)
-    if (result.importKomisi.length > 0 || result.transaksiProd.length > 0) {
+    // Simpan seluruh transaksi lengkap, void, promo & paket ke database lokal VPS Radar
+    try {
+      radarManager.mergeKlutoResult(result);
+      klutoSyncStatus.logs.push(
+        `[Radar VPS Store] Menyimpan ${(result.fullTransactions || []).length} transaksi lengkap, ${(result.promos || []).length} promo & ${(result.packages || []).length} paket ke lokal VPS.`
+      );
+      if (klutoSyncStatus.logs.length > 150) klutoSyncStatus.logs.shift();
+      saveKlutoStatus();
+    } catch (rErr) {
+      console.warn('Peringatan simpan Radar VPS store:', rErr.message);
+    }
+
+    // Kirim seluruh hasil tarikan rentang tanggal ke Google Sheets dalam 1x Batch Write (kecuali mode radarOnly)
+    if (opts.radarOnly !== true && (result.importKomisi.length > 0 || result.transaksiProd.length > 0)) {
       const batchLog = `[Sheets Batch Sync] Mengirim total ${result.importKomisi.length} baris Komisi & ${result.transaksiProd.length} baris Produk (${result.totalDays} hari: ${result.startDate} s/d ${result.endDate}) dalam 1x simpan...`;
       klutoSyncStatus.logs.push(batchLog);
       if (klutoSyncStatus.logs.length > 150) klutoSyncStatus.logs.shift();
@@ -475,12 +556,16 @@ async function executeKlutoSyncJob(jobOpts = {}) {
       const doneLog = `[Sheets Batch Sync Selesai] Tersimpan ${gasJson.addedKomisi ?? result.importKomisi.length} baris Komisi & ${gasJson.addedProduk ?? result.transaksiProd.length} baris Produk (Anti-Double: ${gasJson.removedDuplicateKomisi || 0} dikoreksi/ditimpa).`;
       klutoSyncStatus.logs.push(doneLog);
       if (klutoSyncStatus.logs.length > 150) klutoSyncStatus.logs.shift();
+    } else if (opts.radarOnly === true) {
+      klutoSyncStatus.logs.push(`[Radar Sync] Selesai memperbarui analitik lokal VPS tanpa mengubah sheet gaji.`);
     } else {
       klutoSyncStatus.logs.push(`[Sheets Batch Sync] Tidak ada transaksi komisi/produk ditemukan pada rentang ${result.startDate} s/d ${result.endDate}.`);
     }
 
     // Perbarui cache gaji & riwayat di latar belakang (tanpa mengosongkan cache yang sedang dipakai user)
-    prewarmVpsCaches().catch(() => {});
+    if (opts.radarOnly !== true) {
+      prewarmVpsCaches().catch(() => {});
+    }
 
     klutoSyncStatus.lastSuccessDate = result.endDate || result.tanggalISO;
     klutoSyncStatus.lastResultSummary = {
@@ -1687,6 +1772,13 @@ setInterval(() => {
       );
     }
   }
+
+  // Cek jadwal pengiriman laporan otomatis Radar ke Discord (WIB)
+  try {
+    radarManager.checkScheduledDiscordReports();
+  } catch (e) {
+    console.warn('Radar Discord scheduler warning:', e.message);
+  }
 }, 30000);
 
 const MIME_TYPES = {
@@ -1710,7 +1802,7 @@ function sendJson(res, statusCode, obj, req = null) {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-email'
   };
 
   if (acceptEncoding.includes('gzip') && jsonStr.length > 1024) {
@@ -1748,7 +1840,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-email'
     });
     return res.end();
   }
@@ -1837,6 +1929,97 @@ const server = http.createServer(async (req, res) => {
       const result = await executeKlutoSyncJob({ startDate, endDate });
       return sendJson(res, 200, result);
     }
+  }
+
+  // 2a. Endpoint Khusus Owner: Flow Radar (/api/radar/*)
+  if (pathname.startsWith('/api/radar/')) {
+    const reqEmail = String(
+      req.headers['x-user-email'] || parsedUrl.searchParams.get('email') || ''
+    )
+      .toLowerCase()
+      .trim();
+    const isOwnerAllowed = await verifyOwnerEmailOnVps(reqEmail);
+    if (!isOwnerAllowed) {
+      return sendJson(
+        res,
+        403,
+        { status: 'error', message: 'Akses ditolak. Fitur Radar hanya dapat dibuka oleh akun Owner.' },
+        req
+      );
+    }
+
+    if (pathname === '/api/radar/summary' && req.method === 'GET') {
+      const summary = radarManager.computeSummary({
+        start: parsedUrl.searchParams.get('start') || '',
+        end: parsedUrl.searchParams.get('end') || '',
+        branch: parsedUrl.searchParams.get('branch') || 'Semua',
+        coldDays: parsedUrl.searchParams.get('coldDays') || 45,
+        churnDays: parsedUrl.searchParams.get('churnDays') || 90,
+        minVisits: parsedUrl.searchParams.get('minVisits') || 2
+      });
+      return sendJson(res, 200, summary, req);
+    }
+
+    if (pathname === '/api/radar/sync-status' && req.method === 'GET') {
+      return sendJson(res, 200, { status: 'sukses', ...klutoSyncStatus }, req);
+    }
+
+    if (pathname === '/api/radar/sync' && req.method === 'POST') {
+      const rawBody = await readRequestBody(req);
+      let body = {};
+      try {
+        body = JSON.parse(rawBody || '{}');
+      } catch (_) {}
+      const startDate = String(body.startDate || '').trim();
+      const endDate = String(body.endDate || startDate).trim();
+      const radarOnly = body.radarOnly !== false;
+      if (!klutoSyncStatus.isRunning) {
+        executeKlutoSyncJob({ startDate, endDate, radarOnly }).catch((e) =>
+          console.error('Radar Kluto sync error:', e)
+        );
+      }
+      return sendJson(
+        res,
+        200,
+        {
+          status: 'sukses',
+          message: `Menarik data transaksi & promo Kluto (${startDate || 'hari ini'} s/d ${endDate || startDate || 'hari ini'}) di latar belakang.`,
+          ...klutoSyncStatus
+        },
+        req
+      );
+    }
+
+    if (pathname === '/api/radar/discord-config' && req.method === 'GET') {
+      return sendJson(res, 200, { status: 'sukses', config: radarManager.getPublicDiscordConfig() }, req);
+    }
+
+    if (pathname === '/api/radar/discord-config' && req.method === 'POST') {
+      const rawBody = await readRequestBody(req);
+      let body = {};
+      try {
+        body = JSON.parse(rawBody || '{}');
+      } catch (_) {}
+      const updated = radarManager.updateDiscordConfig(body);
+      return sendJson(res, updated.status === 'sukses' ? 200 : 400, updated, req);
+    }
+
+    if (pathname === '/api/radar/discord-send' && req.method === 'POST') {
+      const rawBody = await readRequestBody(req);
+      let body = {};
+      try {
+        body = JSON.parse(rawBody || '{}');
+      } catch (_) {}
+      const sent = await radarManager.sendDiscordReport({
+        mode: body.mode === 'weekly' ? 'weekly' : 'daily',
+        start: body.start || undefined,
+        end: body.end || undefined,
+        branch: body.branch || 'Semua'
+      });
+      return sendJson(res, sent.status === 'sukses' ? 200 : 400, sent, req);
+    }
+
+    return sendJson(res, 404, { status: 'error', message: 'Endpoint Radar tidak ditemukan.' }, req);
   }
 
   // 2b. Endpoint Auto-Update 1-Klik / GitHub Webhook (/api/auto-update)

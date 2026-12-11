@@ -9,10 +9,11 @@ import { Salary } from './pages/Salary';
 import { Tips } from './pages/Tips';
 import { Settings } from './pages/Settings';
 import { HRHub } from './pages/HRHub';
+import { Radar } from './pages/Radar';
 import { Login } from './pages/Login';
 import { Layout } from './components/Layout';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
-import { User, canAccessHRHub, isStatusInactive } from './types';
+import { User, canAccessHRHub, canAccessRadar, isStatusInactive } from './types';
 import { MOCK_MATERI } from './constants';
 import { api } from './services/apiService';
 import { safeSetItem, safeGetItem, safeRemoveItem } from './services/storageHelper';
@@ -26,7 +27,8 @@ export enum Page {
   Salary = 'salary',
   Tips = 'tips',
   Settings = 'settings',
-  HRHub = 'hr-hub'
+  HRHub = 'hr-hub',
+  Radar = 'radar'
 }
 
 const toTitleCase = (str: string) => {
@@ -70,12 +72,21 @@ const parseDateSafe = (dateStr: any): Date | null => {
 const App: React.FC = () => {
   const [user, setUser] = useState<User | null>(null);
   const [currentPage, setCurrentPage] = useState<Page>(() => {
-    if (typeof window !== 'undefined' && (
-      window.location.pathname.startsWith('/hr') ||
-      window.location.search.includes('mode=hr') ||
-      window.location.hash === '#hr'
-    )) {
-      return Page.HRHub;
+    if (typeof window !== 'undefined') {
+      if (
+        window.location.pathname.startsWith('/radar') ||
+        window.location.search.includes('mode=radar') ||
+        window.location.hash === '#radar'
+      ) {
+        return Page.Radar;
+      }
+      if (
+        window.location.pathname.startsWith('/hr') ||
+        window.location.search.includes('mode=hr') ||
+        window.location.hash === '#hr'
+      ) {
+        return Page.HRHub;
+      }
     }
     return Page.Dashboard;
   });
@@ -118,6 +129,10 @@ const App: React.FC = () => {
 
   const handleNavigate = (page: any) => {
     if (page === Page.HRHub && !canAccessHRHub(user)) {
+      setCurrentPage(Page.Dashboard);
+      return;
+    }
+    if (page === Page.Radar && !canAccessRadar(user)) {
       setCurrentPage(Page.Dashboard);
       return;
     }
@@ -310,7 +325,8 @@ const App: React.FC = () => {
       case Page.Salary: return <Salary user={user} joinDate={dynamicData?.joinDate || user?.joinDate || user?.timestamp || null} hariKhusus={dynamicData?.hariKhusus || []} hariLibur={dynamicData?.hariLibur || []} hariIzin={dynamicData?.hariIzin || []} selectedPeriod={selectedPeriod} onPeriodChange={setSelectedPeriod} onNavigate={handleNavigate} onToggleFocus={setIsFocusMode} />;
       case Page.Tips: return <Tips user={user} tipsData={dynamicData?.tips || []} onToggleFocus={setIsFocusMode} />;
       case Page.Settings: return <Settings user={user} currentBg={bgUrl} onUpdateBg={setBgUrl} />;
-      case Page.HRHub: return canAccessHRHub(user) ? <HRHub /> : <Dashboard user={user} pesanManager={dynamicData?.pesanManager} isDataLoaded={!!dynamicData} isLoading={isInitialLoading} error={fetchError} onRetry={() => fetchGlobalData(user.email)} bgUrl={bgUrl} onNavigate={handleNavigate} onToggleFocus={setIsFocusMode} isOfflineFallback={dynamicData?.isOfflineFallback} />;
+      case Page.HRHub: return canAccessHRHub(user) ? <HRHub user={user} /> : <Dashboard user={user} pesanManager={dynamicData?.pesanManager} isDataLoaded={!!dynamicData} isLoading={isInitialLoading} error={fetchError} onRetry={() => fetchGlobalData(user.email)} bgUrl={bgUrl} onNavigate={handleNavigate} onToggleFocus={setIsFocusMode} isOfflineFallback={dynamicData?.isOfflineFallback} />;
+      case Page.Radar: return canAccessRadar(user) ? <Radar user={user} /> : <Dashboard user={user} pesanManager={dynamicData?.pesanManager} isDataLoaded={!!dynamicData} isLoading={isInitialLoading} error={fetchError} onRetry={() => fetchGlobalData(user.email)} bgUrl={bgUrl} onNavigate={handleNavigate} onToggleFocus={setIsFocusMode} isOfflineFallback={dynamicData?.isOfflineFallback} />;
       default: return <Dashboard user={user} pesanManager={dynamicData?.pesanManager} isDataLoaded={!!dynamicData} isLoading={isInitialLoading} error={fetchError} onRetry={() => fetchGlobalData(user.email)} bgUrl={bgUrl} onNavigate={handleNavigate} onToggleFocus={setIsFocusMode} />;
     }
   };

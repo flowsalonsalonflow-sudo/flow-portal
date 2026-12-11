@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Page } from '../App';
-import { User, canAccessHRHub } from '../types';
+import { User, canAccessHRHub, canAccessRadar } from '../types';
 import { QuoteIcon } from '../components/Icons';
+import { Radar as RadarIcon } from 'lucide-react';
 import * as htmlToImage from 'html-to-image';
 
 interface DashboardProps {
@@ -513,6 +514,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
       page: Page.Tips,
       image: './icons/tips.png'
     },
+    ...(canAccessRadar(user)
+      ? [
+          {
+            label: 'Radar',
+            page: Page.Radar,
+            image: '',
+            isRadar: true
+          }
+        ]
+      : []),
     ...(canAccessHRHub(user)
       ? [
           {
@@ -589,11 +600,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
               }
               className="flex flex-col items-center gap-3 active:scale-95"
             >
-              <div className="ios-icon-frame shadow-2xl">
-                <img
-                  src={item.image}
-                  className="w-full h-full object-contain"
-                />
+              <div className="ios-icon-frame shadow-2xl flex items-center justify-center">
+                {(item as any).isRadar ? (
+                  <div className="w-full h-full rounded-[22px] bg-gradient-to-br from-emerald-500/30 via-teal-600/25 to-slate-900/80 border border-emerald-400/30 flex items-center justify-center">
+                    <RadarIcon className="w-8 h-8 text-emerald-300" strokeWidth={1.8} />
+                  </div>
+                ) : (
+                  <img
+                    src={item.image}
+                    className="w-full h-full object-contain"
+                  />
+                )}
               </div>
 
               <span className="text-xs text-white/70">

@@ -994,6 +994,156 @@ export const api = {
       45000,
       0
     );
+  },
+
+  getRadarSummary: async (
+    email: string,
+    params: {
+      start: string;
+      end: string;
+      branch?: string;
+      coldDays?: number;
+      churnDays?: number;
+      minVisits?: number;
+    }
+  ) => {
+    const isVpsHost = typeof window !== 'undefined' && window.location.hostname === 'app.flowsalon.id';
+    if (!isVpsHost) {
+      return { status: 'preview_offline', message: 'Analitik Radar lokal aktif di server VPS app.flowsalon.id.' };
+    }
+    const qs = new URLSearchParams({
+      start: params.start,
+      end: params.end,
+      branch: params.branch || 'Semua',
+      coldDays: String(params.coldDays ?? 45),
+      churnDays: String(params.churnDays ?? 90),
+      minVisits: String(params.minVisits ?? 2),
+      cb: String(Date.now())
+    });
+    return await fetchWithTimeout(
+      `/absen/api/radar/summary?${qs.toString()}`,
+      {
+        headers: { 'x-user-email': email }
+      },
+      25000,
+      0,
+      true
+    );
+  },
+
+  triggerRadarSync: async (
+    email: string,
+    startDate: string,
+    endDate: string,
+    radarOnly = true
+  ) => {
+    const isVpsHost = typeof window !== 'undefined' && window.location.hostname === 'app.flowsalon.id';
+    if (!isVpsHost) {
+      return { status: 'error', message: 'Sync Kluto Radar hanya tersedia di server VPS.' };
+    }
+    return await fetchWithTimeout(
+      `/absen/api/radar/sync`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-email': email
+        },
+        body: JSON.stringify({ startDate, endDate: endDate || startDate, radarOnly })
+      },
+      30000,
+      0,
+      true
+    );
+  },
+
+  getRadarSyncStatus: async (email: string) => {
+    const isVpsHost = typeof window !== 'undefined' && window.location.hostname === 'app.flowsalon.id';
+    if (!isVpsHost) {
+      return { status: 'offline', isRunning: false, logs: [] };
+    }
+    return await fetchWithTimeout(
+      `/absen/api/radar/sync-status?cb=${Date.now()}`,
+      {
+        headers: { 'x-user-email': email }
+      },
+      15000,
+      0,
+      true
+    );
+  },
+
+  getRadarDiscordConfig: async (email: string) => {
+    const isVpsHost = typeof window !== 'undefined' && window.location.hostname === 'app.flowsalon.id';
+    if (!isVpsHost) {
+      return { status: 'offline', config: null };
+    }
+    return await fetchWithTimeout(
+      `/absen/api/radar/discord-config?cb=${Date.now()}`,
+      {
+        headers: { 'x-user-email': email }
+      },
+      15000,
+      0,
+      true
+    );
+  },
+
+  saveRadarDiscordConfig: async (
+    email: string,
+    payload: {
+      webhookUrl?: string;
+      clearWebhook?: boolean;
+      dailyEnabled?: boolean;
+      dailyTime?: string;
+      weeklyEnabled?: boolean;
+      weeklyDay?: number;
+      weeklyTime?: string;
+      voidAlertEnabled?: boolean;
+    }
+  ) => {
+    const isVpsHost = typeof window !== 'undefined' && window.location.hostname === 'app.flowsalon.id';
+    if (!isVpsHost) {
+      return { status: 'error', message: 'Pengaturan Discord hanya tersedia di server VPS.' };
+    }
+    return await fetchWithTimeout(
+      `/absen/api/radar/discord-config`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-email': email
+        },
+        body: JSON.stringify(payload)
+      },
+      20000,
+      0,
+      true
+    );
+  },
+
+  sendRadarDiscordReport: async (
+    email: string,
+    payload: { mode: 'daily' | 'weekly'; start?: string; end?: string; branch?: string }
+  ) => {
+    const isVpsHost = typeof window !== 'undefined' && window.location.hostname === 'app.flowsalon.id';
+    if (!isVpsHost) {
+      return { status: 'error', message: 'Pengiriman laporan Discord hanya tersedia di server VPS.' };
+    }
+    return await fetchWithTimeout(
+      `/absen/api/radar/discord-send`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-email': email
+        },
+        body: JSON.stringify(payload)
+      },
+      25000,
+      0,
+      true
+    );
   }
 };
 

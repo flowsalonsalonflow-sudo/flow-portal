@@ -34,7 +34,7 @@ import {
   api 
 } from '../services/apiService';
 import { getAllowedLibur, getStandardWorkDays } from '../services/policyConfig';
-import { isStatusInactive, normalizeTipeGaji, TipeGaji } from '../types';
+import { User, isOwner, isStatusInactive, normalizeTipeGaji, TipeGaji } from '../types';
 
 const SkeletonItem = ({ className = "" }: { className?: string }) => (
   <div className={`skeleton-shimmer rounded-xl ${className}`} />
@@ -246,8 +246,15 @@ const hrHubMemoryCache: {
   lastFetchTime: 0
 };
 
-export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (val: any) => void, onSalaryDetailToggle?: (isOpen: boolean) => void }> = ({ externalSelectedStat, onExternalSelect, onSalaryDetailToggle }) => {
+export const HRHub: React.FC<{ user?: User | null, externalSelectedStat?: any, onExternalSelect?: (val: any) => void, onSalaryDetailToggle?: (isOpen: boolean) => void }> = ({ user, externalSelectedStat, onExternalSelect, onSalaryDetailToggle }) => {
+  const isOwnerUser = isOwner(user);
   const [activeTab, setActiveTab] = useState<'harian' | 'performa' | 'gaji' | 'omset' | 'karyawan'>('harian');
+
+  useEffect(() => {
+    if (!isOwnerUser && activeTab === 'omset') {
+      setActiveTab('harian');
+    }
+  }, [isOwnerUser, activeTab]);
   
   // Safe LocalStorage Wrapper
   const safeSetItem = (key: string, value: string) => {
@@ -5350,12 +5357,14 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
              >
                 Salary
              </button>
-             <button 
-                onClick={() => setActiveTab('omset')}
-                className={`flex-1 min-w-[82px] py-3 px-2 rounded-[22px] text-[10px] font-medium uppercase tracking-widest transition-all whitespace-nowrap ${activeTab === 'omset' ? 'bg-emerald-500/20 text-emerald-400 shadow-xl border border-emerald-500/30' : 'text-white/30 hover:text-white/50'}`}
-             >
-                Omset
-             </button>
+             {isOwnerUser && (
+               <button 
+                  onClick={() => setActiveTab('omset')}
+                  className={`flex-1 min-w-[82px] py-3 px-2 rounded-[22px] text-[10px] font-medium uppercase tracking-widest transition-all whitespace-nowrap ${activeTab === 'omset' ? 'bg-emerald-500/20 text-emerald-400 shadow-xl border border-emerald-500/30' : 'text-white/30 hover:text-white/50'}`}
+               >
+                  Omset
+               </button>
+             )}
              <button 
                 onClick={() => setActiveTab('karyawan')}
                 className={`flex-1 min-w-[74px] py-3 px-2 rounded-[22px] text-[10px] font-medium uppercase tracking-widest transition-all whitespace-nowrap ${activeTab === 'karyawan' ? 'bg-emerald-500/20 text-emerald-300 shadow-xl border border-emerald-400/30' : 'text-white/30 hover:text-white/50'}`}
@@ -6082,7 +6091,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                 </div>
                 
                 {/* PANEL GRAFIK PERBANDINGAN CABANG (3 MODE SWITCH: TOTAL GABUNGAN | JASA TREATMENT | PENJUALAN PRODUK) */}
-                {!(loading || isSyncing || loadingSalary) && dashboardData.gajiStats.length > 0 && (() => {
+                {isOwnerUser && !(loading || isSyncing || loadingSalary) && dashboardData.gajiStats.length > 0 && (() => {
                   const statsList = dashboardData.gajiStats;
                   const bMap = new Map<string, {
                     cabang: string;
@@ -6453,7 +6462,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                                     </span>
                                   </div>
                                 )}
-                                {emp.total_omset > 0 && (
+                                {isOwnerUser && emp.total_omset > 0 && (
                                   <div className="flex justify-between items-center w-full">
                                     <span className="text-[7.5px] font-medium text-white/30 uppercase tracking-[0.15em] leading-none">Omset</span>
                                     <span className="text-[10px] font-medium text-emerald-300 leading-none">
@@ -6527,7 +6536,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             </motion.div>
           )}
 
-          {activeTab === 'omset' && (
+          {isOwnerUser && activeTab === 'omset' && (
             <motion.div
               key="omset"
               initial={{ opacity: 0, x: -20 }}
@@ -8120,43 +8129,45 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                     </div>
                   </div>
 
-                  {/* PERBANDINGAN GAJI VS OMSET KARYAWAN INI */}
-                  <div className="mt-6 pt-5 border-t border-white/10">
-                    <div className="bg-white/[0.03] border border-white/10 rounded-3xl p-4 space-y-3">
-                      <div className="flex justify-between items-center">
-                        <span className="text-[9px] font-medium uppercase tracking-[0.2em] text-emerald-400">
-                          Perbandingan Omset vs Gaji ({selectedSalaryStat.nama})
-                        </span>
-                        {(selectedSalaryStat.total_omset || 0) > 0 ? (
-                          <span className="text-[9px] font-mono font-medium text-blue-400">
-                            {(selectedSalaryStat.multiplier_omset || 0).toFixed(2)}x Lipat Gaji ({(selectedSalaryStat.rasio_gaji_omset || 0).toFixed(1)}%)
+                  {/* PERBANDINGAN GAJI VS OMSET KARYAWAN INI (Khusus Owner) */}
+                  {isOwnerUser && (
+                    <div className="mt-6 pt-5 border-t border-white/10">
+                      <div className="bg-white/[0.03] border border-white/10 rounded-3xl p-4 space-y-3">
+                        <div className="flex justify-between items-center">
+                          <span className="text-[9px] font-medium uppercase tracking-[0.2em] text-emerald-400">
+                            Perbandingan Omset vs Gaji ({selectedSalaryStat.nama})
                           </span>
-                        ) : (
-                          <span className="text-[8px] font-medium text-white/30 uppercase tracking-widest">Non-Omset</span>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-3 gap-2 text-xs">
-                        <div>
-                          <span className="text-[8px] text-white/40 uppercase block">Total Omset</span>
-                          <span className="font-mono font-medium text-emerald-400">
-                            Rp {(selectedSalaryStat.total_omset || 0).toLocaleString('id-ID')}
-                          </span>
+                          {(selectedSalaryStat.total_omset || 0) > 0 ? (
+                            <span className="text-[9px] font-mono font-medium text-blue-400">
+                              {(selectedSalaryStat.multiplier_omset || 0).toFixed(2)}x Lipat Gaji ({(selectedSalaryStat.rasio_gaji_omset || 0).toFixed(1)}%)
+                            </span>
+                          ) : (
+                            <span className="text-[8px] font-medium text-white/30 uppercase tracking-widest">Non-Omset</span>
+                          )}
                         </div>
-                        <div>
-                          <span className="text-[8px] text-white/40 uppercase block">Gaji Aktual</span>
-                          <span className="font-mono font-medium text-white">
-                            Rp {Math.round(selectedSalaryStat.gaji_aktual || 0).toLocaleString('id-ID')}
-                          </span>
-                        </div>
-                        <div className="text-right">
-                          <span className="text-[8px] text-white/40 uppercase block">Kontribusi Bersih</span>
-                          <span className={`font-mono font-medium ${(selectedSalaryStat.margin_kontribusi || 0) >= 0 ? 'text-emerald-300' : 'text-red-400'}`}>
-                            {(selectedSalaryStat.margin_kontribusi || 0) >= 0 ? '+' : '-'}Rp {Math.abs(Math.round(selectedSalaryStat.margin_kontribusi || 0)).toLocaleString('id-ID')}
-                          </span>
+                        <div className="grid grid-cols-3 gap-2 text-xs">
+                          <div>
+                            <span className="text-[8px] text-white/40 uppercase block">Total Omset</span>
+                            <span className="font-mono font-medium text-emerald-400">
+                              Rp {(selectedSalaryStat.total_omset || 0).toLocaleString('id-ID')}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[8px] text-white/40 uppercase block">Gaji Aktual</span>
+                            <span className="font-mono font-medium text-white">
+                              Rp {Math.round(selectedSalaryStat.gaji_aktual || 0).toLocaleString('id-ID')}
+                            </span>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-[8px] text-white/40 uppercase block">Kontribusi Bersih</span>
+                            <span className={`font-mono font-medium ${(selectedSalaryStat.margin_kontribusi || 0) >= 0 ? 'text-emerald-300' : 'text-red-400'}`}>
+                              {(selectedSalaryStat.margin_kontribusi || 0) >= 0 ? '+' : '-'}Rp {Math.abs(Math.round(selectedSalaryStat.margin_kontribusi || 0)).toLocaleString('id-ID')}
+                            </span>
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
+                  )}
                 </div>
 
                 {/* INPUT HARI MASUK KHUSUS KARYAWAN HARIAN (NON-APLIKASI) */}
@@ -8891,23 +8902,25 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                     return (
                       <>
                         {/* Headers */}
-                        <div className="grid grid-cols-3 text-center text-[8px] font-medium uppercase tracking-widest text-white/20 pb-2 border-b border-white/5 px-2">
+                        <div className={`grid ${isOwnerUser ? 'grid-cols-3' : 'grid-cols-2'} text-center text-[8px] font-medium uppercase tracking-widest text-white/20 pb-2 border-b border-white/5 px-2`}>
                           <span className="text-left py-0.5">Tanggal</span>
-                          <span className="py-0.5">Omset Harian</span>
+                          {isOwnerUser && <span className="py-0.5">Omset Harian</span>}
                           <span className="text-right py-0.5">Nilai Point</span>
                         </div>
 
                         {sortedList.map((item: any, idx: number) => (
                           <div
                             key={`komisi-${idx}`}
-                            className="grid grid-cols-3 items-center text-center bg-white/[0.02] border border-white/5 rounded-xl p-3 hover:bg-white/[0.05] transition-all"
+                            className={`grid ${isOwnerUser ? 'grid-cols-3' : 'grid-cols-2'} items-center text-center bg-white/[0.02] border border-white/5 rounded-xl p-3 hover:bg-white/[0.05] transition-all`}
                           >
                             <span className="text-[11px] font-medium text-white/80 text-left">
                               {formatIndoDate(item.dateKey || item.tanggal)}
                             </span>
-                            <span className="text-[11px] font-mono text-white/60">
-                              Rp {(item.omset || 0).toLocaleString('id-ID')}
-                            </span>
+                            {isOwnerUser && (
+                              <span className="text-[11px] font-mono text-white/60">
+                                Rp {(item.omset || 0).toLocaleString('id-ID')}
+                              </span>
+                            )}
                             <span className="text-[11px] font-medium text-emerald-400 text-right italic font-medium">
                               {item.point || 0} Pt
                             </span>
@@ -9152,14 +9165,18 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
                           {/* Details Row */}
                           <div className="space-y-2 pt-1 text-xs">
-                            <div className="flex justify-between items-center">
-                              <span className="text-white/50 font-medium">Omset Treatment Saat Ini:</span>
-                              <span className="font-mono font-medium text-white">Rp {omsetLayanan.toLocaleString('id-ID')}</span>
-                            </div>
-                            <div className="flex justify-between items-center">
-                              <span className="text-white/50 font-medium">Target Minimal:</span>
-                              <span className="font-mono font-medium text-white">Rp {targetVal.toLocaleString('id-ID')}</span>
-                            </div>
+                            {isOwnerUser && (
+                              <>
+                                <div className="flex justify-between items-center">
+                                  <span className="text-white/50 font-medium">Omset Treatment Saat Ini:</span>
+                                  <span className="font-mono font-medium text-white">Rp {omsetLayanan.toLocaleString('id-ID')}</span>
+                                </div>
+                                <div className="flex justify-between items-center">
+                                  <span className="text-white/50 font-medium">Target Minimal:</span>
+                                  <span className="font-mono font-medium text-white">Rp {targetVal.toLocaleString('id-ID')}</span>
+                                </div>
+                              </>
+                            )}
                             <div className="flex justify-between items-center">
                               <span className="text-white/50 font-medium">Poin Produk Terjual:</span>
                               <span className="font-mono font-medium text-white">
@@ -9253,9 +9270,9 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                             </h4>
                             
                             <div className="bg-white/[0.02] border border-white/5 rounded-3xl overflow-hidden p-4">
-                              <div className="grid grid-cols-3 text-[10px] font-medium uppercase tracking-wider text-white/30 pb-2.5 border-b border-white/5 px-2 font-mono">
+                              <div className={`grid ${isOwnerUser ? 'grid-cols-3' : 'grid-cols-2'} text-[10px] font-medium uppercase tracking-wider text-white/30 pb-2.5 border-b border-white/5 px-2 font-mono`}>
                                 <span>TANGGAL</span>
-                                <span className="text-center">OMSET</span>
+                                {isOwnerUser && <span className="text-center">OMSET</span>}
                                 <span className="text-right">KOMISI</span>
                               </div>
                               
@@ -9265,12 +9282,14 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                                   return (
                                     <div
                                       key={`treatment-day-${idx}`}
-                                      className="grid grid-cols-3 items-center py-3 px-2 hover:bg-white/[0.02] transition-all"
+                                      className={`grid ${isOwnerUser ? 'grid-cols-3' : 'grid-cols-2'} items-center py-3 px-2 hover:bg-white/[0.02] transition-all`}
                                     >
                                       <span className="text-xs font-semibold text-white/95">{formattedDate}</span>
-                                      <span className="text-xs font-mono text-center text-white/60">
-                                        Rp {(item.net_layanan || 0).toLocaleString('id-ID')}
-                                      </span>
+                                      {isOwnerUser && (
+                                        <span className="text-xs font-mono text-center text-white/60">
+                                          Rp {(item.net_layanan || 0).toLocaleString('id-ID')}
+                                        </span>
+                                      )}
                                       <span className="text-xs font-mono text-right text-emerald-400 font-semibold">
                                         Rp {(item.komisi_layanan || 0).toLocaleString('id-ID')}
                                       </span>

@@ -537,10 +537,96 @@ export async function runKlutoSync(options = {}) {
     await switchResp.text().catch(() => '');
   };
 
+  // 3b. Inspeksi halaman report-transaksi sekali saja untuk mengetahui parameter filter status (Semua Status / Void)
+  let trxStatusParamName = 'status';
+  let trxAllStatusVal = '';
+  let trxVoidStatusVal = '';
+  try {
+    const rtResp = await fetch(`${baseUrl}/boss/index?page=report-transaksi`, {
+      headers: {
+        Cookie: cookieHeader,
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36'
+      }
+    });
+    cookieHeader = mergeCookies(cookieHeader, extractSetCookies(rtResp.headers));
+    const rtHtml = await rtResp.text();
+
+    // Cari <select> yang memiliki option "Semua Status" atau "Void"
+    const selectRegex = /<select([^>]*)>([\s\S]*?)<\/select>/gi;
+    let sm;
+    while ((sm = selectRegex.exec(rtHtml)) !== null) {
+      const attrs = sm[1] || '';
+      const body = sm[2] || '';
+      if (!/semua\s*status|void/i.test(body)) continue;
+      const nameMatch = attrs.match(/(?:name|id)=["']([^"']+)["']/i);
+      if (nameMatch) trxStatusParamName = nameMatch[1].trim();
+      const optRegex = /<option[^>]*value=["']([^"']*)["'][^>]*>([\s\S]*?)<\/option>/gi;
+      let om;
+      while ((om = optRegex.exec(body)) !== null) {
+        const v = om[1].trim();
+        const txt = decodeHtmlText(om[2]).toLowerCase();
+        if (/semua\s*status/i.test(txt)) trxAllStatusVal = v;
+        if (/void|batal/i.test(txt) && !trxVoidStatusVal) trxVoidStatusVal = v;
+      }
+      break;
+    }
+
+    // Cek juga nama parameter query yang dikirim ke data_table.php di <script>
+    const dtParamMatch = rtHtml.match(/data_table\.php[^"'`]*[?&]([a-zA-Z0-9_]*status[a-zA-Z0-9_]*)=/i);
+    if (dtParamMatch) {
+      trxStatusParamName = dtParamMatch[1];
+    }
+    log(
+      `[Report Transaksi Meta] param="${trxStatusParamName}", all="${trxAllStatusVal || '(kosong)'}", void="${trxVoidStatusVal || '(auto)'}"`
+    );
+  } catch (rtErr) {
+    log(`[Report Transaksi Meta] Peringatan: ${rtErr.message}`);
+  }
+
   const combinedImportKomisi = [];
   const combinedTransaksiProd = [];
   const combinedFullTransactions = [];
   const dayResults = [];
+  let hasLoggedSampleSchema = false;
+
+  const pickFirstRaw = (obj, keys) => {
+    if (!obj || typeof obj !== 'object') return undefined;
+    for (const k of keys) {
+      if (obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return obj[k];
+    }
+    return undefined;
+  };
+
+  const detectIsVoid = (trx, forceVoid = false) => {
+    if (forceVoid) return true;
+    const rawStatus = String(
+      pickFirstRaw(trx, ['service_status', 'status', 'status_transaksi', 'trx_status', 'state']) ?? 'y'
+    )
+      .toLowerCase()
+      .trim();
+    if (
+      ['n', '0', 'void', 'cancel', 'canceled', 'cancelled', 'batal', 'dibatalkan', 'false', 'deleted'].includes(
+        rawStatus
+      )
+    ) {
+      return true;
+    }
+    if (
+      trx.is_void === 1 ||
+      trx.is_void === '1' ||
+      trx.is_void === true ||
+      trx.void === 1 ||
+      trx.void === '1' ||
+      trx.void === true ||
+      Boolean(trx.void_at || trx.void_date || trx.void_by || trx.deleted_at)
+    ) {
+      return true;
+    }
+    const voidAmt = Math.abs(
+      cleanRupiah(pickFirstRaw(trx, ['service_void', 'total_void', 'void_nominal', 'nominal_void', 'void_amount']) ?? 0)
+    );
+    return voidAmt > 0;
+  };
 
   // 4. Loop setiap tanggal dalam rentang periode
   for (let dayIdx = 0; dayIdx < targetDates.length; dayIdx++) {
@@ -657,7 +743,7 @@ export async function runKlutoSync(options = {}) {
         }
 
         // Lewati transaksi yang berstatus Void ('n') untuk sheet Transaksi Prod
-        if (String(trx.service_status || 'y').toLowerCase() === 'n') continue;
+        if (detectIsVoid(trx, false)) continue;
 
         for (let i = 0; i < items.length; i++) {
           const item = items[i];
@@ -699,7 +785,11 @@ export async function runKlutoSync(options = {}) {
       let branchVoidCount = 0;
       if (includeFullTransactions) {
         try {
-          const fullUrl = `${baseUrl}/boss/pages/report/report-transaksi/data_table.php?mulai=${yyyymmdd}&akhir=${yyyymmdd}&length=2147483647`;
+          const statusQueryPart =
+            trxStatusParamName && trxAllStatusVal !== ''
+              ? `&${encodeURIComponent(trxStatusParamName)}=${encodeURIComponent(trxAllStatusVal)}`
+              : '';
+          const fullUrl = `${baseUrl}/boss/pages/report/report-transaksi/data_table.php?mulai=${yyyymmdd}&akhir=${yyyymmdd}${statusQueryPart}&length=2147483647`;
           const fullResp = await fetch(fullUrl, {
             headers: {
               Cookie: cookieHeader,
@@ -707,13 +797,26 @@ export async function runKlutoSync(options = {}) {
             }
           });
           const fullJson = await fullResp.json().catch(() => ({ data: [] }));
-          const fullRows = Array.isArray(fullJson?.data) ? fullJson.data : [];
+          const rawAllRows = Array.isArray(fullJson?.data) ? fullJson.data : [];
 
-          for (const trx of fullRows) {
-            const noInvoice = String(trx.service_no_inv || trx.no_invoice || '').trim();
-            if (!noInvoice) continue;
-            const isVoid = String(trx.service_status || 'y').toLowerCase() === 'n';
-            if (isVoid) branchVoidCount++;
+          if (!hasLoggedSampleSchema && rawAllRows.length > 0) {
+            hasLoggedSampleSchema = true;
+            const topKeys = Object.keys(fullJson || {}).join(', ');
+            const rowKeys = Object.keys(rawAllRows[0] || {}).join(', ');
+            const itemKeys =
+              Array.isArray(rawAllRows[0]?.items) && rawAllRows[0].items.length > 0
+                ? Object.keys(rawAllRows[0].items[0] || {}).join(', ')
+                : '-';
+            log(`[Radar Schema] Top: [${topKeys}] | Row: [${rowKeys}] | Item: [${itemKeys}]`);
+          }
+
+          const processTrxRow = (trx, forceVoid = false) => {
+            const noInvoice = String(
+              pickFirstRaw(trx, ['service_no_inv', 'no_invoice', 'invoice', 'no_nota']) || ''
+            ).trim();
+            if (!noInvoice) return;
+
+            const isVoid = detectIsVoid(trx, forceVoid);
 
             const rawItems = Array.isArray(trx.items) ? trx.items : [];
             const mappedItems = rawItems
@@ -724,10 +827,16 @@ export async function runKlutoSync(options = {}) {
                 if (!nama) return null;
                 const sku = String(item.barang_kode || item.sku || '').trim();
                 const terapis = cleanStaffName(item.terapis_name || item.pegawai_nama || '');
-                const qty = cleanRupiah(item.service_qty ?? item.qty) || 1;
-                const hargaItem = cleanRupiah(item.harga_item ?? item.harga ?? 0);
-                const diskonItem = cleanRupiah(item.diskon_item ?? item.potongan ?? 0);
-                const subtotal = cleanRupiah(item.subtotal ?? item.total_harga) || qty * hargaItem;
+                const qty = Math.abs(cleanRupiah(item.service_qty ?? item.qty)) || 1;
+                const hargaItem = Math.abs(cleanRupiah(item.harga_item ?? item.harga ?? item.price ?? 0));
+                const diskonItem = Math.abs(
+                  cleanRupiah(
+                    pickFirstRaw(item, ['diskon_item', 'service_diskon', 'potongan', 'discount', 'promo_diskon']) ?? 0
+                  )
+                );
+                const subtotal =
+                  Math.abs(cleanRupiah(pickFirstRaw(item, ['subtotal', 'total_harga', 'service_total']) ?? 0)) ||
+                  qty * hargaItem;
 
                 const sig = `${noInvoice.toLowerCase()}__${nama.toLowerCase()}`;
                 const rawItemType = String(item.item_type || item.tipe || item.jenis || '').toLowerCase();
@@ -752,36 +861,143 @@ export async function runKlutoSync(options = {}) {
               .filter(Boolean);
 
             const sumItems = mappedItems.reduce((s, it) => s + (Number(it.subtotal) || 0), 0);
-            const totalHarga = cleanRupiah(trx.total_harga ?? trx.service_total_harga ?? trx.subtotal) || sumItems;
-            const totalPotongan = cleanRupiah(
-              trx.total_potongan ?? trx.service_diskon ?? trx.diskon ?? trx.potongan ?? trx.promo_diskon ?? 0
+            const sumItemDiscounts = mappedItems.reduce((s, it) => s + (Number(it.diskon_item) || 0), 0);
+
+            const rawTotalHarga = pickFirstRaw(trx, [
+              'total_harga',
+              'service_total_harga',
+              'service_subtotal',
+              'subtotal',
+              'sub_total',
+              'harga_total',
+              'service_total'
+            ]);
+            const totalHarga = Math.abs(cleanRupiah(rawTotalHarga ?? 0)) || sumItems;
+
+            const chargeFee = Math.abs(
+              cleanRupiah(
+                pickFirstRaw(trx, [
+                  'charge_fee',
+                  'service_charge_fee',
+                  'service_charge',
+                  'biaya_charge',
+                  'biaya_admin',
+                  'service_fee',
+                  'fee'
+                ]) ?? 0
+              )
             );
-            const rawBayar = cleanRupiah(trx.total_bayar ?? trx.grand_total ?? trx.service_total ?? trx.total ?? 0);
-            const totalBayar = rawBayar > 0 ? rawBayar : Math.max(0, totalHarga - totalPotongan);
-            const dp = cleanRupiah(trx.dp ?? trx.service_dp ?? 0);
-            const tips = cleanRupiah(trx.tips ?? trx.service_tips ?? 0);
+
+            const rawPotongan = pickFirstRaw(trx, [
+              'total_potongan',
+              'service_total_potongan',
+              'service_potongan',
+              'service_diskon',
+              'service_discount',
+              'potongan',
+              'diskon',
+              'discount',
+              'total_diskon',
+              'diskon_total',
+              'promo_diskon',
+              'voucher_diskon'
+            ]);
+            let totalPotongan = Math.abs(cleanRupiah(rawPotongan ?? 0));
+            if (totalPotongan === 0 && sumItemDiscounts > 0) {
+              totalPotongan = sumItemDiscounts;
+            }
+
+            const dp = Math.abs(
+              cleanRupiah(pickFirstRaw(trx, ['dp', 'service_dp', 'total_dp', 'uang_muka']) ?? 0)
+            );
+            const tips = Math.abs(
+              cleanRupiah(pickFirstRaw(trx, ['tips', 'service_tips', 'total_tips']) ?? 0)
+            );
+            const pointUsed = Math.abs(
+              cleanRupiah(
+                pickFirstRaw(trx, ['point', 'service_point', 'potongan_point', 'point_bayar', 'redeem_point']) ?? 0
+              )
+            );
+            const belumBayar = Math.abs(
+              cleanRupiah(
+                pickFirstRaw(trx, ['belum_bayar', 'service_belum_bayar', 'kurang_bayar', 'sisa_bayar', 'piutang']) ?? 0
+              )
+            );
+
+            const rawBayarVal = pickFirstRaw(trx, [
+              'total_bayar',
+              'service_total_bayar',
+              'service_grand_total',
+              'grand_total',
+              'service_bayar',
+              'bayar',
+              'total_pembayaran',
+              'net_total',
+              'nominal_bayar'
+            ]);
+            const parsedBayar = Math.abs(cleanRupiah(rawBayarVal ?? 0));
+            const computedNet = Math.max(
+              0,
+              totalHarga + chargeFee - totalPotongan - dp - tips - pointUsed - belumBayar
+            );
+            const totalBayar = isVoid
+              ? 0
+              : rawBayarVal !== undefined
+              ? parsedBayar
+              : computedNet;
+
+            // Jika Kluto tidak mengirim kolom potongan terpisah tapi total_bayar < totalHarga + chargeFee, hitung selisihnya sebagai potongan
+            if (!isVoid && totalPotongan === 0 && totalHarga + chargeFee > totalBayar + dp + tips + pointUsed + belumBayar) {
+              totalPotongan = Math.max(
+                0,
+                totalHarga + chargeFee - totalBayar - dp - tips - pointUsed - belumBayar
+              );
+            }
 
             const rawVisit = decodeHtmlText(
-              trx.kunjungan || trx.visit_type || trx.customer_visit || trx.status_kunjungan || trx.tipe_customer || ''
+              pickFirstRaw(trx, [
+                'kunjungan',
+                'visit_type',
+                'customer_visit',
+                'status_kunjungan',
+                'tipe_customer',
+                'status_pelanggan'
+              ]) || ''
             );
             let kunjungan = '';
             if (/baru|new|first/i.test(rawVisit)) kunjungan = 'Baru';
             else if (/kembali|repeat|lama|return/i.test(rawVisit)) kunjungan = 'Kembali';
 
-            const customerNama = decodeHtmlText(trx.customer_nama || trx.customer_name || trx.pelanggan || '');
+            const customerNama = decodeHtmlText(
+              pickFirstRaw(trx, ['customer_nama', 'customer_name', 'pelanggan', 'nama_customer']) || ''
+            );
             const customerHp = String(
-              trx.customer_telp || trx.customer_hp || trx.customer_no_hp || trx.telp || trx.no_hp || ''
+              pickFirstRaw(trx, ['customer_telp', 'customer_hp', 'customer_no_hp', 'telp', 'no_hp', 'hp']) || ''
             )
               .replace(/[^\d+]/g, '')
               .trim();
-            const kasir = decodeHtmlText(trx.pegawai_nama || trx.kasir_nama || trx.user_nama || '');
-            const pembayaran = decodeHtmlText(trx.pembayaran_nama || trx.payment_name || trx.pembayaran || '');
-            const promoNama = decodeHtmlText(
-              trx.promo_nama || trx.nama_promo || trx.voucher_nama || trx.promo || ''
+            const kasir = decodeHtmlText(
+              pickFirstRaw(trx, ['pegawai_nama', 'kasir_nama', 'user_nama', 'kasir', 'created_by_name']) || ''
             );
-            const waktu = String(trx.service_tgl || trx.tanggal || trx.created_at || '').trim();
+            const pembayaran = decodeHtmlText(
+              pickFirstRaw(trx, ['pembayaran_nama', 'payment_name', 'pembayaran', 'metode_pembayaran']) || ''
+            );
+            const promoNama = decodeHtmlText(
+              pickFirstRaw(trx, ['promo_nama', 'nama_promo', 'voucher_nama', 'promo']) || ''
+            );
+            const waktu = String(
+              pickFirstRaw(trx, ['service_tgl', 'tanggal', 'created_at', 'tgl_transaksi']) || ''
+            ).trim();
 
             const trxKey = `${cleanBranchName.toLowerCase()}__${noInvoice.toLowerCase()}`;
+            const prev = dayFullTrxMap.get(trxKey);
+            if (!prev) {
+              branchFullCount++;
+              if (isVoid) branchVoidCount++;
+            } else if (isVoid && prev.status !== 'void') {
+              branchVoidCount++;
+            }
+
             dayFullTrxMap.set(trxKey, {
               id: trxKey,
               no_invoice: noInvoice,
@@ -791,10 +1007,13 @@ export async function runKlutoSync(options = {}) {
               cabang: cleanBranchName,
               status: isVoid ? 'void' : 'valid',
               total_harga: totalHarga,
+              charge_fee: chargeFee,
               total_potongan: totalPotongan,
               total_bayar: totalBayar,
               dp,
               tips,
+              point_used: pointUsed,
+              belum_bayar: belumBayar,
               pembayaran,
               customer_nama: customerNama,
               customer_hp: customerHp,
@@ -803,7 +1022,46 @@ export async function runKlutoSync(options = {}) {
               promo_nama: promoNama,
               items: mappedItems
             });
-            branchFullCount++;
+          };
+
+          for (const trx of rawAllRows) {
+            processTrxRow(trx, false);
+          }
+
+          // Jika query default tidak mengembalikan baris Void, tarik secara eksplisit filter Void dari Kluto
+          if (branchVoidCount === 0) {
+            const voidCandidates = trxVoidStatusVal
+              ? [trxVoidStatusVal]
+              : ['n', 'void'];
+            for (const vVal of voidCandidates) {
+              try {
+                const voidUrl = `${baseUrl}/boss/pages/report/report-transaksi/data_table.php?mulai=${yyyymmdd}&akhir=${yyyymmdd}&${encodeURIComponent(
+                  trxStatusParamName || 'status'
+                )}=${encodeURIComponent(vVal)}&length=2147483647`;
+                const voidResp = await fetch(voidUrl, {
+                  headers: {
+                    Cookie: cookieHeader,
+                    'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36'
+                  }
+                });
+                const voidJson = await voidResp.json().catch(() => ({ data: [] }));
+                const voidRows = Array.isArray(voidJson?.data) ? voidJson.data : [];
+                // Pastikan endpoint benar-benar memfilter Void (bukan mengembalikan seluruh transaksi valid!)
+                if (voidRows.length > 0 && voidRows.length < rawAllRows.length) {
+                  for (const vTrx of voidRows) {
+                    processTrxRow(vTrx, true);
+                  }
+                  break;
+                } else if (voidRows.length > 0 && rawAllRows.length === 0) {
+                  for (const vTrx of voidRows) {
+                    if (detectIsVoid(vTrx, trxVoidStatusVal !== '')) {
+                      processTrxRow(vTrx, true);
+                    }
+                  }
+                  break;
+                }
+              } catch (_) {}
+            }
           }
         } catch (fullErr) {
           log(`[${cleanBranchName} - ${ddmmyyyy}] Peringatan tarik full transaksi: ${fullErr.message}`);

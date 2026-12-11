@@ -285,6 +285,8 @@ export function createRadarManager(dataDir) {
     );
 
     let totalOmset = 0;
+    let totalSubtotal = 0;
+    let totalChargeFee = 0;
     let omsetLayanan = 0;
     let omsetProduk = 0;
     let omsetPaket = 0;
@@ -292,6 +294,8 @@ export function createRadarManager(dataDir) {
     let totalPotongan = 0;
     let totalTips = 0;
     let totalDp = 0;
+    let totalPointUsed = 0;
+    let totalBelumBayar = 0;
     let voidCount = 0;
     let voidTotal = 0;
     let customerBaruCount = 0;
@@ -340,6 +344,8 @@ export function createRadarManager(dataDir) {
       if (!branchMap.has(cab)) {
         branchMap.set(cab, {
           cabang: cab,
+          subtotal: 0,
+          chargeFee: 0,
           omset: 0,
           layanan: 0,
           produk: 0,
@@ -369,10 +375,13 @@ export function createRadarManager(dataDir) {
       const dStat = dailyMap.get(t.tanggalISO);
 
       const items = Array.isArray(t.items) ? t.items : [];
+      const rowSubtotal = Math.abs(Number(t.total_harga || t.total_bayar || 0));
 
       if (t.status === 'void') {
         voidCount++;
-        const vVal = Number(t.total_harga || t.total_bayar || 0);
+        const vVal = rowSubtotal;
+        totalSubtotal += vVal;
+        bStat.subtotal += vVal;
         voidTotal += vVal;
         bStat.voidCount++;
         bStat.voidTotal += vVal;
@@ -390,15 +399,27 @@ export function createRadarManager(dataDir) {
         continue;
       }
 
-      const bayar = Number(t.total_bayar || 0);
-      const pot = Number(t.total_potongan || 0);
+      const bayar = Math.abs(Number(t.total_bayar || 0));
+      const charge = Math.abs(Number(t.charge_fee || 0));
+      const pot = Math.abs(Number(t.total_potongan || 0));
+      const dpVal = Math.abs(Number(t.dp || 0));
+      const tipsVal = Math.abs(Number(t.tips || 0));
+      const pointVal = Math.abs(Number(t.point_used || 0));
+      const belumBayarVal = Math.abs(Number(t.belum_bayar || 0));
+
       totalTransaksi++;
+      totalSubtotal += rowSubtotal;
+      totalChargeFee += charge;
       totalOmset += bayar;
       totalPotongan += pot;
-      totalTips += Number(t.tips || 0);
-      totalDp += Number(t.dp || 0);
+      totalTips += tipsVal;
+      totalDp += dpVal;
+      totalPointUsed += pointVal;
+      totalBelumBayar += belumBayarVal;
 
       bStat.transaksi++;
+      bStat.subtotal += rowSubtotal;
+      bStat.chargeFee += charge;
       bStat.omset += bayar;
       bStat.potongan += pot;
       dStat.transaksi++;
@@ -733,6 +754,8 @@ export function createRadarManager(dataDir) {
         availableBranches: ['Semua', ...Array.from(branchSet)]
       },
       kpis: {
+        totalSubtotal: Math.round(totalSubtotal),
+        totalChargeFee: Math.round(totalChargeFee),
         totalOmset: Math.round(totalOmset),
         omsetLayanan: Math.round(omsetLayanan),
         omsetProduk: Math.round(omsetProduk),
@@ -743,6 +766,8 @@ export function createRadarManager(dataDir) {
         discountRate: Number(discountRate.toFixed(1)),
         totalTips: Math.round(totalTips),
         totalDp: Math.round(totalDp),
+        totalPointUsed: Math.round(totalPointUsed),
+        totalBelumBayar: Math.round(totalBelumBayar),
         voidCount,
         voidTotal: Math.round(voidTotal),
         voidRate: Number(voidRate.toFixed(2)),

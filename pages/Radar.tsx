@@ -384,8 +384,10 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
       absenByPerson.set(key, entry);
     }
 
-    const activeEmployees = (salaryRows || [])
-      .filter((row) => !isStatusInactive(row.status ?? row.Status))
+    const allActiveRows = (salaryRows || []).filter((row) => !isStatusInactive(row.status ?? row.Status));
+    const branchSummaryMap = new Map<string, { cabang: string; omset: number; gaji: number; staff: number }>();
+
+    const activeEmployees = allActiveRows
       .map((row) => {
         const nama = String(row.nama || row.Nama || 'Karyawan').trim();
         const jabatan = String(row.jabatan || row.Jabatan || '-').trim();
@@ -393,33 +395,141 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
 
         const ikList = Array.isArray(row.import_komisi) ? row.import_komisi : [];
         const tpList = Array.isArray(row.transaksi_prod) ? row.transaksi_prod : [];
+        const fallbackBranch = normalizeBranchClient(row.cabang || row.Cabang || '');
 
-        const omsetLayanan =
-          Number(row.total_omset_layanan) ||
-          ikList.reduce((s: number, it: any) => s + (Number(it.omset || it.omzet_netto || 0)), 0);
-        const omsetProduk =
-          Number(row.total_omset_produk) ||
-          tpList.reduce((s: number, it: any) => s + (Number(it.total_harga || 0)), 0);
-        const totalOmset = omsetLayanan + omsetProduk;
+        // Hitung omset per-hari & per-cabang (anti double-count produk, identik dengan HRHub Opsi 2)
+        const dayBranchGroups: Record<
+          string,
+          { cabang: string; omset: number; prod: number; jmlLayanan: number; jmlProduk: number }
+        > = {};
+        const getDateKey = (raw: any) => String(raw || '').slice(0, 10) || 'all';
 
-        const jmlLayanan = ikList.reduce((s: number, it: any) => s + (Number(it.jml_layanan || it.jml_transaksi || 0)), 0);
-        const jmlProduk = tpList.reduce((s: number, it: any) => s + (Number(it.jumlah || 1)), 0);
+        for (const ik of ikList) {
+          const cab = normalizeBranchClient(ik.cabang || ik.Cabang || fallbackBranch);
+          const dk = `${getDateKey(ik.tanggalISO || ik.tanggal)}__${cab}`;
+          if (!dayBranchGroups[dk]) {
+            dayBranchGroups[dk] = { cabang: cab, omset: 0, prod: 0, jmlLayanan: 0, jmlProduk: 0 };
+          }
+          dayBranchGroups[dk].omset += Number(ik.omset || ik.omzet_netto || 0);
+          dayBranchGroups[dk].jmlLayanan += Number(ik.jml_layanan || ik.jml_transaksi || 0);
+        }
 
-        const gajiAktual =
+        for (const tp of tpList) {
+          const cab = normalizeBranchClient(tp.cabang || tp.Cabang || fallbackBranch);
+          const dk = `${getDateKey(tp.tanggalISO || tp.tanggal)}__${cab}`;
+          if (!dayBranchGroups[dk]) {
+            dayBranchGroups[dk] = { cabang: cab, omset: 0, prod: 0, jmlLayanan: 0, jmlProduk: 0 };
+          }
+          const qty = Number(tp.jumlah || 1);
+          const prodVal = Number(tp.total_harga || 0) || Number(tp.harga_item || tp.harga || 0) * qty;
+          dayBranchGroups[dk].prod += prodVal;
+          dayBranchGroups[dk].jmlProduk += qty;
+        }
+
+        const perBranchStats: Record<
+          string,
+          { layanan: number; produk: number; total: number; jmlLayanan: number; jmlProduk: number }
+        > = {};
+
+        for (const g of Object.values(dayBranchGroups)) {
+          const netLayanan = Math.max(0, g.omset - g.prod);
+          if (!perBranchStats[g.cabang]) {
+            perBranchStats[g.cabang] = { layanan: 0, produk: 0, total: 0, jmlLayanan: 0, jmlProduk: 0 };
+          }
+          perBranchStats[g.cabang].layanan += netLayanan;
+          perBranchStats[g.cabang].produk += g.prod;
+          perBranchStats[g.cabang].total += netLayanan + g.prod;
+          perBranchStats[g.cabang].jmlLayanan += g.jmlLayanan;
+          perBranchStats[g.cabang].jmlProduk += g.jmlProduk;
+        }
+
+        if (Object.keys(perBranchStats).length === 0) {
+          const lay = Number(row.total_omset_layanan || 0);
+          const prod = Number(row.total_omset_produk || 0);
+          perBranchStats[fallbackBranch] = {
+            layanan: lay,
+            produk: prod,
+            total: lay + prod,
+            jmlLayanan: 0,
+            jmlProduk: 0
+          };
+        }
+
+        const totalAllLayanan = Object.values(perBranchStats).reduce((s, x) => s + x.layanan, 0);
+        const totalAllProduk = Object.values(perBranchStats).reduce((s, x) => s + x.produk, 0);
+        const totalAllOmset = totalAllLayanan + totalAllProduk;
+        const totalAllJmlLayanan = Object.values(perBranchStats).reduce((s, x) => s + x.jmlLayanan, 0);
+        const totalAllJmlProduk = Object.values(perBranchStats).reduce((s, x) => s + x.jmlProduk, 0);
+
+        const fullGajiAktual =
           Number(row.gaji_aktual) ||
           Number(row.total_gaji) ||
           Number(row.sisa_gaji || 0) + Number(row.total_kasbon || 0) + Number(row.total_potongan_manual || 0) ||
           Number(row.gaji_pokok || 0);
 
         // Dominant branch
-        const branchWeights: Record<string, number> = {};
-        for (const ik of ikList) {
-          const b = normalizeBranchClient(ik.cabang || ik.Cabang);
-          branchWeights[b] = (branchWeights[b] || 0) + (Number(ik.omset || ik.omzet_netto || 1));
+        let empBranch = fallbackBranch;
+        const rankedBranches = Object.entries(perBranchStats).sort((a, b) => b[1].total - a[1].total);
+        if (rankedBranches.length > 0 && rankedBranches[0][0] !== 'Lainnya' && rankedBranches[0][1].total > 0) {
+          empBranch = rankedBranches[0][0];
         }
-        let empBranch = normalizeBranchClient(row.cabang || row.Cabang || '');
-        const topWeighted = Object.entries(branchWeights).sort((a, b) => b[1] - a[1])[0];
-        if (topWeighted && topWeighted[0] !== 'Lainnya') empBranch = topWeighted[0];
+
+        // Akumulasi summary per cabang sesuai cabang asli transaksi (tanpa bocor lintas cabang)
+        for (const [cabName, st] of Object.entries(perBranchStats)) {
+          if (branch !== 'Semua' && cabName.toLowerCase() !== branch.toLowerCase()) continue;
+          const cur = branchSummaryMap.get(cabName) || { cabang: cabName, omset: 0, gaji: 0, staff: 0 };
+          cur.omset += st.total;
+          if (totalAllOmset > 0) {
+            cur.gaji += Math.round(fullGajiAktual * (st.total / totalAllOmset));
+          } else if (cabName === empBranch) {
+            cur.gaji += fullGajiAktual;
+          }
+          if (cabName === empBranch) {
+            cur.staff += 1;
+          }
+          branchSummaryMap.set(cabName, cur);
+        }
+
+        // Saat filter cabang aktif, hitung strictly kontribusi di cabang tersebut saja
+        let omsetLayanan = totalAllLayanan;
+        let omsetProduk = totalAllProduk;
+        let totalOmset = totalAllOmset;
+        let jmlLayanan = totalAllJmlLayanan;
+        let jmlProduk = totalAllJmlProduk;
+        let gajiAktual = fullGajiAktual;
+        let displayBranch = empBranch;
+
+        if (branch !== 'Semua') {
+          const matchedEntry = Object.entries(perBranchStats).find(
+            ([cabName]) => cabName.toLowerCase() === branch.toLowerCase()
+          );
+          const isHomeBranch = empBranch.toLowerCase() === branch.toLowerCase();
+          if (!matchedEntry && !isHomeBranch) return null;
+
+          if (matchedEntry) {
+            const [cabName, st] = matchedEntry;
+            omsetLayanan = st.layanan;
+            omsetProduk = st.produk;
+            totalOmset = st.total;
+            jmlLayanan = st.jmlLayanan;
+            jmlProduk = st.jmlProduk;
+            gajiAktual =
+              totalAllOmset > 0
+                ? Math.round(fullGajiAktual * (st.total / totalAllOmset))
+                : isHomeBranch
+                ? fullGajiAktual
+                : 0;
+            displayBranch = cabName;
+          } else {
+            omsetLayanan = 0;
+            omsetProduk = 0;
+            totalOmset = 0;
+            jmlLayanan = 0;
+            jmlProduk = 0;
+            gajiAktual = totalAllOmset === 0 ? fullGajiAktual : 0;
+            displayBranch = empBranch;
+          }
+        }
 
         const absInfo = absenByPerson.get(nama.toLowerCase()) || {
           hadir: Number(row.hadir || row.hari_masuk_manual || 0),
@@ -442,7 +552,7 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
           jabatan,
           divisi,
           tipeGaji,
-          cabang: empBranch,
+          cabang: displayBranch,
           omsetLayanan,
           omsetProduk,
           totalOmset,
@@ -456,23 +566,29 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
           telat: absInfo.telat
         };
       })
-      .filter((e) => branch === 'Semua' || e.cabang.toLowerCase() === branch.toLowerCase());
+      .filter((e): e is NonNullable<typeof e> => Boolean(e));
 
-    // Branch summary
-    const branchSummaryMap = new Map<string, { cabang: string; omset: number; gaji: number; staff: number }>();
-    for (const e of activeEmployees) {
-      const cur = branchSummaryMap.get(e.cabang) || { cabang: e.cabang, omset: 0, gaji: 0, staff: 0 };
-      cur.omset += e.totalOmset;
-      cur.gaji += e.gajiAktual;
-      cur.staff += 1;
-      branchSummaryMap.set(e.cabang, cur);
+    // Sinkronkan omset per cabang di BarChart dengan Kluto Report Transaksi Grand Total jika tersedia
+    const klutoBranchOmsetMap = new Map<string, number>();
+    for (const kb of radarData?.branchBreakdown || []) {
+      const kName = String(kb?.cabang || '').trim();
+      if (kName && Number(kb?.omset || 0) > 0) {
+        klutoBranchOmsetMap.set(kName.toLowerCase(), Number(kb.omset));
+      }
     }
+
     const branchSummary = Array.from(branchSummaryMap.values())
-      .map((b) => ({
-        ...b,
-        margin: b.omset - b.gaji,
-        rasio: b.omset > 0 ? (b.gaji / b.omset) * 100 : 0
-      }))
+      .map((b) => {
+        const klutoOmset = klutoBranchOmsetMap.get(b.cabang.toLowerCase());
+        const omset = klutoOmset !== undefined ? klutoOmset : b.omset;
+        return {
+          ...b,
+          omset,
+          omsetKomisi: b.omset,
+          margin: omset - b.gaji,
+          rasio: omset > 0 ? (b.gaji / omset) * 100 : 0
+        };
+      })
       .sort((a, b) => b.omset - a.omset);
 
     const totalOmsetAll = activeEmployees.reduce((s, e) => s + e.totalOmset, 0);
@@ -509,10 +625,12 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
       rasioAll,
       ranked
     };
-  }, [salaryRows, historyData, activePayrollMonth, branch, divisionFilter]);
+  }, [salaryRows, historyData, activePayrollMonth, branch, divisionFilter, radarData?.branchBreakdown]);
 
   const availableBranches: string[] = radarData?.meta?.availableBranches || ['Semua', 'Pagebangan', 'Cibeber', 'Serang'];
   const kpis = radarData?.kpis || {
+    totalSubtotal: 0,
+    totalChargeFee: 0,
     totalOmset: 0,
     omsetLayanan: 0,
     omsetProduk: 0,
@@ -521,6 +639,10 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
     avgBasket: 0,
     totalPotongan: 0,
     discountRate: 0,
+    totalTips: 0,
+    totalDp: 0,
+    totalPointUsed: 0,
+    totalBelumBayar: 0,
     voidCount: 0,
     voidTotal: 0,
     voidRate: 0,
@@ -529,6 +651,11 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
     repeatRate: 0
   };
   const hasStoredTrx = (radarData?.meta?.totalStoredTransactions || 0) > 0;
+  const useKlutoCashierOmset = hasStoredTrx && Number(kpis.totalOmset || 0) > 0;
+  const effectivePayrollOmset = useKlutoCashierOmset ? kpis.totalOmset : teamAnalytics.totalOmsetAll;
+  const effectivePayrollRasio =
+    effectivePayrollOmset > 0 ? (teamAnalytics.totalGajiAll / effectivePayrollOmset) * 100 : 0;
+  const effectivePayrollMargin = effectivePayrollOmset - teamAnalytics.totalGajiAll;
 
   const activeMenuGroup = radarData?.menuPerformance?.[menuCategory] || {
     totalItems: 0,
@@ -832,6 +959,55 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
             </div>
           </div>
 
+          {/* Kluto Reconciliation Strip (Subtotal + Charge - Void - Potongan = Grand Total) */}
+          {hasStoredTrx && (kpis.totalSubtotal > 0 || kpis.totalOmset > 0) && (
+            <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl px-4 py-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 text-xs">
+                <div className="flex items-center gap-4 flex-wrap font-mono tabular-nums">
+                  <div>
+                    <span className="text-[10px] uppercase tracking-wider text-white/45 block">Subtotal</span>
+                    <span className="text-white/90 font-medium">{fmtRp(kpis.totalSubtotal || kpis.totalOmset)}</span>
+                  </div>
+                  <span className="text-white/25">+</span>
+                  <div>
+                    <span className="text-[10px] uppercase tracking-wider text-white/45 block">Charge Fee</span>
+                    <span className="text-white/80">{fmtRp(kpis.totalChargeFee || 0)}</span>
+                  </div>
+                  <span className="text-white/25">−</span>
+                  <div>
+                    <span className="text-[10px] uppercase tracking-wider text-rose-300/70 block">Void</span>
+                    <span className="text-rose-400">({fmtRp(kpis.voidTotal || 0)})</span>
+                  </div>
+                  <span className="text-white/25">−</span>
+                  <div>
+                    <span className="text-[10px] uppercase tracking-wider text-amber-300/70 block">Potongan</span>
+                    <span className="text-amber-300">({fmtRp(kpis.totalPotongan || 0)})</span>
+                  </div>
+                  {((kpis.totalDp || 0) + (kpis.totalTips || 0) + (kpis.totalPointUsed || 0) + (kpis.totalBelumBayar || 0)) > 0 && (
+                    <>
+                      <span className="text-white/25">−</span>
+                      <div>
+                        <span className="text-[10px] uppercase tracking-wider text-white/45 block">DP/Tips/Point/Piutang</span>
+                        <span className="text-white/75">
+                          ({fmtRp((kpis.totalDp || 0) + (kpis.totalTips || 0) + (kpis.totalPointUsed || 0) + (kpis.totalBelumBayar || 0))})
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center gap-3 font-mono tabular-nums sm:border-l sm:border-white/10 sm:pl-4">
+                  <span className="text-white/35">=</span>
+                  <div>
+                    <span className="text-[10px] uppercase tracking-wider text-emerald-300/80 block">
+                      Grand Total Kluto
+                    </span>
+                    <span className="text-sm font-semibold text-emerald-400">{fmtRp(kpis.totalOmset)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Charts Row */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             {/* Daily Omset Trend */}
@@ -944,7 +1120,7 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
                 <div>
                   <h3 className="text-sm font-semibold text-white">Monitor Transaksi Void</h3>
                   <p className="text-[11px] text-white/50">
-                    Mendeteksi nota yang dibatalkan di Kluto (`service_status = n`)
+                    Mendeteksi seluruh nota berstatus Void dari Report Transaksi Kluto
                   </p>
                 </div>
               </div>
@@ -1008,11 +1184,17 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
           {/* 4 KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-4 space-y-1.5">
-              <span className="text-[11px] uppercase tracking-wider text-white/50">Total Omset Tim</span>
+              <span className="text-[11px] uppercase tracking-wider text-white/50">
+                {useKlutoCashierOmset ? 'Omset Aktual Kasir' : 'Total Omset Komisi Tim'}
+              </span>
               <p className="text-xl font-semibold text-emerald-400 font-mono tabular-nums">
-                {fmtRp(teamAnalytics.totalOmsetAll)}
+                {fmtRp(effectivePayrollOmset)}
               </p>
-              <p className="text-[11px] text-white/50">{teamAnalytics.employees.length} karyawan aktif</p>
+              <p className="text-[11px] text-white/50 font-mono tabular-nums">
+                {useKlutoCashierOmset
+                  ? `Komisi tim: ${fmtShortRp(teamAnalytics.totalOmsetAll)} • ${teamAnalytics.employees.length} staf`
+                  : `${teamAnalytics.employees.length} karyawan aktif`}
+              </p>
             </div>
             <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-4 space-y-1.5">
               <span className="text-[11px] uppercase tracking-wider text-white/50">Total Beban Gaji</span>
@@ -1025,14 +1207,14 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
               <span className="text-[11px] uppercase tracking-wider text-white/50">Rasio Gaji / Omset</span>
               <p
                 className={`text-xl font-semibold font-mono tabular-nums ${
-                  teamAnalytics.rasioAll <= 35
+                  effectivePayrollRasio <= 35
                     ? 'text-emerald-400'
-                    : teamAnalytics.rasioAll <= 48
+                    : effectivePayrollRasio <= 48
                     ? 'text-amber-400'
                     : 'text-rose-400'
                 }`}
               >
-                {teamAnalytics.rasioAll.toFixed(1)}%
+                {effectivePayrollRasio.toFixed(1)}%
               </p>
               <p className="text-[11px] text-white/50">Target sehat salon ≤ 35%</p>
             </div>
@@ -1040,12 +1222,12 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
               <span className="text-[11px] uppercase tracking-wider text-white/50">Kontribusi Bersih</span>
               <p
                 className={`text-xl font-semibold font-mono tabular-nums ${
-                  teamAnalytics.marginAll >= 0 ? 'text-emerald-300' : 'text-rose-400'
+                  effectivePayrollMargin >= 0 ? 'text-emerald-300' : 'text-rose-400'
                 }`}
               >
-                {fmtRp(teamAnalytics.marginAll)}
+                {fmtRp(effectivePayrollMargin)}
               </p>
-              <p className="text-[11px] text-white/50">Omset dikurangi beban gaji</p>
+              <p className="text-[11px] text-white/50">Omset aktual dikurangi beban gaji</p>
             </div>
           </div>
 
@@ -1053,7 +1235,9 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
           <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-5 space-y-4">
             <div>
               <h3 className="text-sm font-semibold text-white">Perbandingan Omset vs Beban Gaji Per Cabang</h3>
-              <p className="text-[11px] text-white/50">Hijau = Omset • Abu/Biru = Total Gaji Aktual</p>
+              <p className="text-[11px] text-white/50">
+                Hijau = {useKlutoCashierOmset ? 'Omset Kasir Aktual (Kluto Grand Total)' : 'Omset Komisi Cabang'} • Abu/Biru = Total Gaji Aktual
+              </p>
             </div>
             <div className="h-64 w-full">
               {teamAnalytics.branchSummary.length > 0 ? (
@@ -1085,7 +1269,12 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
 
           {/* Employee Omset vs Gaji Table */}
           <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-5 space-y-3">
-            <h3 className="text-sm font-semibold text-white">Rincian Produktivitas Per Karyawan</h3>
+            <div>
+              <h3 className="text-sm font-semibold text-white">Rincian Produktivitas Per Karyawan</h3>
+              <p className="text-[11px] text-white/45 mt-0.5">
+                Omset per karyawan berasal dari Report Komisi Kluto (basis resmi hitung gaji, bebas Void), sedangkan Omset Aktual Kasir mengikuti Grand Total Report Transaksi Kluto.
+              </p>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>

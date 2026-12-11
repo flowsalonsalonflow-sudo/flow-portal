@@ -64,15 +64,240 @@ let dbCache = {
   salaryCache: {},
   localAbsensiQueue: [],
   absenOverrides: {},
-  kasbonOverrides: []
+  kasbonOverrides: [],
+  komisiTambahanOverrides: [],
+  potonganOverrides: [],
+  harianManualOverrides: [],
+  employeeOverrides: {},
+  addedEmployees: [],
+  masterGajiOverrides: []
 };
 
 if (fs.existsSync(DB_FILE)) {
   try {
     dbCache = { ...dbCache, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) };
+    if (!dbCache.employeeOverrides || typeof dbCache.employeeOverrides !== 'object') dbCache.employeeOverrides = {};
+    if (!Array.isArray(dbCache.addedEmployees)) dbCache.addedEmployees = [];
+    if (!Array.isArray(dbCache.masterGajiOverrides)) dbCache.masterGajiOverrides = [];
+    if (!Array.isArray(dbCache.komisiTambahanOverrides)) dbCache.komisiTambahanOverrides = [];
+    if (!Array.isArray(dbCache.potonganOverrides)) dbCache.potonganOverrides = [];
+    if (!Array.isArray(dbCache.harianManualOverrides)) dbCache.harianManualOverrides = [];
   } catch (e) {
     console.warn('Gagal membaca db.json awal:', e.message);
   }
+}
+
+function normalizeTipeGajiVps(val) {
+  const s = String(val ?? '').toLowerCase().trim();
+  if (s === 'flat' || s === 'bulanan' || s === 'bulanan flat' || s === 'bulanan_flat' || s === 'tetap') {
+    return 'Flat';
+  }
+  if (s === 'harian' || s === 'daily' || s === 'harian manual' || s === 'harian_manual') {
+    return 'Harian';
+  }
+  return 'Reguler';
+}
+
+function normalizeEmployeeStatusVps(val) {
+  const s = String(val ?? '').toLowerCase().trim();
+  if (
+    s === 'tidak aktif' ||
+    s === 'non-aktif' ||
+    s === 'nonaktif' ||
+    s === 'non aktif' ||
+    s === 'inactive' ||
+    s === 'resign' ||
+    s === 'keluar' ||
+    s === 'false' ||
+    s === '0'
+  ) {
+    return 'Tidak Aktif';
+  }
+  return 'Aktif';
+}
+
+function getEmployeeOverrideVps(email, nama) {
+  const overrides = dbCache && dbCache.employeeOverrides ? dbCache.employeeOverrides : {};
+  const eLow = String(email || '').toLowerCase().trim();
+  const nLow = String(nama || '').toLowerCase().trim();
+  if (eLow && overrides[`e:${eLow}`]) return overrides[`e:${eLow}`];
+  if (nLow && overrides[`n:${nLow}`]) return overrides[`n:${nLow}`];
+  return null;
+}
+
+function isEmployeeInactiveOnVps(email, nama, rawUser = null) {
+  const ov = getEmployeeOverrideVps(email, nama);
+  if (ov && ov.status !== undefined) {
+    return normalizeEmployeeStatusVps(ov.status) === 'Tidak Aktif';
+  }
+  if (rawUser && typeof rawUser === 'object') {
+    const rawSt =
+      rawUser.status ??
+      rawUser.Status ??
+      rawUser.employeeStatus ??
+      rawUser.status_aktif ??
+      rawUser.Status_Aktif;
+    if (rawSt !== undefined && rawSt !== '') {
+      return normalizeEmployeeStatusVps(rawSt) === 'Tidak Aktif';
+    }
+  }
+  const histCache = dbCache?.salaryCache?.['get_all_history__action=get_all_history'];
+  if (histCache && Array.isArray(histCache.employees)) {
+    const eLow = String(email || '').toLowerCase().trim();
+    const nLow = String(nama || '').toLowerCase().trim();
+    const found = histCache.employees.find((emp) => {
+      const em = String(emp.email || emp.Email || '').toLowerCase().trim();
+      const nm = String(emp.nama || emp.Nama || '').toLowerCase().trim();
+      return (eLow && em === eLow) || (nLow && nm === nLow);
+    });
+    if (found) {
+      return normalizeEmployeeStatusVps(found.status ?? found.Status) === 'Tidak Aktif';
+    }
+  }
+  return false;
+}
+
+function mergeMasterGajiListVps(rawList) {
+  const base = Array.isArray(rawList) ? rawList.map((r) => ({
+    email: String(r.email || r.Email || '').toLowerCase().trim(),
+    nama: String(r.nama || r.Nama || '').trim(),
+    id_pegawai: String(r.id_pegawai || r['ID Pegawai'] || '').trim(),
+    bulan_berlaku: String(r.bulan_berlaku || r.Bulan_Berlaku || r.periode || '').slice(0, 7),
+    gaji_pokok: Number(r.gaji_pokok) || 0,
+    uang_makan: Number(r.uang_makan) || 0,
+    bonus_disiplin: Number(r.bonus_disiplin) || 0,
+    target_omset: Number(r.target_omset) || 0
+  })).filter((r) => /^\d{4}-\d{2}$/.test(r.bulan_berlaku)) : [];
+
+  const ops = Array.isArray(dbCache.masterGajiOverrides) ? dbCache.masterGajiOverrides : [];
+  for (const op of ops) {
+    const opE = String(op.email || '').toLowerCase().trim();
+    const opN = String(op.nama || '').toLowerCase().trim();
+    const opB = String(op.bulan_berlaku || '').slice(0, 7);
+    const oldB = String(op.old_bulan_berlaku || '').slice(0, 7);
+    if (!opB) continue;
+
+    const matchUser = (row) =>
+      (opE && row.email && row.email === opE) ||
+      (opN && row.nama && row.nama.toLowerCase().trim() === opN);
+
+    if (op.type === 'delete') {
+      for (let i = base.length - 1; i >= 0; i--) {
+        if (matchUser(base[i]) && base[i].bulan_berlaku === opB) {
+          base.splice(i, 1);
+        }
+      }
+    } else if (op.type === 'upsert') {
+      if (oldB && oldB !== opB) {
+        for (let i = base.length - 1; i >= 0; i--) {
+          if (matchUser(base[i]) && base[i].bulan_berlaku === oldB) {
+            base.splice(i, 1);
+          }
+        }
+      }
+      const existIdx = base.findIndex((row) => matchUser(row) && row.bulan_berlaku === opB);
+      const entry = {
+        email: opE || (existIdx !== -1 ? base[existIdx].email : ''),
+        nama: op.nama || (existIdx !== -1 ? base[existIdx].nama : ''),
+        id_pegawai: op.id_pegawai || (existIdx !== -1 ? base[existIdx].id_pegawai : ''),
+        bulan_berlaku: opB,
+        gaji_pokok: Number(op.gaji_pokok) || 0,
+        uang_makan: Number(op.uang_makan) || 0,
+        bonus_disiplin: Number(op.bonus_disiplin) || 0,
+        target_omset: Number(op.target_omset) || 0
+      };
+      if (existIdx !== -1) {
+        base[existIdx] = entry;
+      } else {
+        base.push(entry);
+      }
+    }
+  }
+  return base;
+}
+
+function mergePotonganListVps(rawList) {
+  const base = Array.isArray(rawList)
+    ? rawList.map((r) => ({
+        email: String(r.email || r.Email || '').toLowerCase().trim(),
+        nama: String(r.nama || r.Nama || '').trim(),
+        tanggal: normalizeKasbonDateVps(r.tanggal || r.Tanggal || r.waktu || ''),
+        periode: String(r.periode || normalizeKasbonDateVps(r.tanggal || '')).slice(0, 7),
+        item: String(r.item || r.keterangan || r.Keterangan || 'Potongan').trim(),
+        nominal: Number(String(r.nominal || 0).replace(/[^\d.-]/g, '')) || 0
+      })).filter((r) => (r.email || r.nama) && r.nominal > 0)
+    : [];
+
+  const ops = Array.isArray(dbCache.potonganOverrides) ? dbCache.potonganOverrides : [];
+  for (const op of ops) {
+    const opE = String(op.email || '').toLowerCase().trim();
+    const opN = String(op.nama || '').toLowerCase().trim();
+    const matchUser = (row) =>
+      (opE && row.email && row.email === opE) ||
+      (opN && row.nama && row.nama.toLowerCase().trim() === opN);
+
+    const snaps = Array.isArray(op.previousSnapshots) ? [...op.previousSnapshots] : [];
+    if (op.oldData) snaps.push(op.oldData);
+    if (op.type === 'delete') {
+      snaps.push({ tanggal: op.tanggal, periode: op.periode, item: op.item, nominal: op.nominal });
+    }
+    for (const snap of snaps) {
+      const idx = base.findIndex((it) => !it._overrideId && matchUser(it) && isSameKasbonItemVps(it, snap, op.periode));
+      if (idx !== -1) base.splice(idx, 1);
+    }
+
+    if (op.type === 'add' || op.type === 'edit') {
+      const existIdx = base.findIndex(
+        (it) => !it._overrideId && matchUser(it) && isSameKasbonItemVps(it, { tanggal: op.tanggal, nominal: op.nominal, item: op.item }, op.periode)
+      );
+      const entry = {
+        email: opE,
+        nama: op.nama || '',
+        tanggal: op.tanggal,
+        periode: op.periode,
+        item: op.item,
+        nominal: op.nominal,
+        _overrideId: op.id
+      };
+      if (existIdx !== -1) base[existIdx] = entry;
+      else base.push(entry);
+    }
+  }
+  return base.map(({ _overrideId, ...rest }) => rest);
+}
+
+function mergeHarianManualListVps(rawList) {
+  const base = Array.isArray(rawList)
+    ? rawList.map((r) => ({
+        email: String(r.email || r.Email || '').toLowerCase().trim(),
+        nama: String(r.nama || r.Nama || '').trim(),
+        periode: String(r.periode || r.Periode || '').slice(0, 7),
+        hari_masuk: Number(r.hari_masuk ?? r.Hari_Masuk ?? 0) || 0,
+        catatan: String(r.catatan || r.Catatan || '').trim()
+      })).filter((r) => /^\d{4}-\d{2}$/.test(r.periode) && (r.email || r.nama))
+    : [];
+
+  const ops = Array.isArray(dbCache.harianManualOverrides) ? dbCache.harianManualOverrides : [];
+  for (const op of ops) {
+    const opE = String(op.email || '').toLowerCase().trim();
+    const opN = String(op.nama || '').toLowerCase().trim();
+    const opP = String(op.periode || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(opP)) continue;
+    const idx = base.findIndex((r) => {
+      const sameUser = (opE && r.email && r.email === opE) || (opN && r.nama && r.nama.toLowerCase().trim() === opN);
+      return sameUser && r.periode === opP;
+    });
+    const entry = {
+      email: opE || (idx !== -1 ? base[idx].email : ''),
+      nama: op.nama || (idx !== -1 ? base[idx].nama : ''),
+      periode: opP,
+      hari_masuk: Math.max(0, Number(op.hari_masuk) || 0),
+      catatan: String(op.catatan || '').trim()
+    };
+    if (idx !== -1) base[idx] = entry;
+    else base.push(entry);
+  }
+  return base;
 }
 
 let saveDbTimer = null;
@@ -398,23 +623,54 @@ function slimAllHistoryPayload(raw) {
 
   const klutoDir = getKlutoBranchDirectoryVps();
 
-  const slimEmployees = Array.isArray(raw.employees)
-    ? raw.employees.map((e) => {
-        const resolvedCabang = klutoDir.resolveEmployeeBranch(e);
-        return {
-          _colA: e._colA || e.Timestamp || e.timestamp || '',
-          timestamp: e.timestamp || e.Timestamp || e._colA || '',
-          nama: e.nama || e.Nama || '',
-          email: e.email || e.Email || '',
-          jabatan: e.jabatan || e.Jabatan || '',
-          jam_khusus: e.jam_khusus || e.Jam_Khusus || e.jamkhusus || '',
-          masuk_tgl: e.masuk_tgl || e.Masuk_Tgl || e.join_date || e.Join_Date || '',
-          keluar_tgl: e.keluar_tgl || e.Keluar_Tgl || e.resign_date || e.Resign_Date || '',
-          id_pegawai: e.id_pegawai || e['ID Pegawai'] || e.id_pos || e.id || '',
-          cabang: resolvedCabang
-        };
-      })
-    : [];
+  const rawEmployeesList = Array.isArray(raw.employees) ? [...raw.employees] : [];
+  const addedList = Array.isArray(dbCache.addedEmployees) ? dbCache.addedEmployees : [];
+  for (const added of addedList) {
+    const aEmail = String(added.email || '').toLowerCase().trim();
+    const aNama = String(added.nama || '').toLowerCase().trim();
+    const exists = rawEmployeesList.some((e) => {
+      const em = String(e.email || e.Email || '').toLowerCase().trim();
+      const nm = String(e.nama || e.Nama || '').toLowerCase().trim();
+      return (aEmail && em === aEmail) || (aNama && nm === aNama);
+    });
+    if (!exists) {
+      rawEmployeesList.push(added);
+    }
+  }
+
+  const slimEmployees = rawEmployeesList.map((e) => {
+    const empEmail = e.email || e.Email || '';
+    const empNama = e.nama || e.Nama || '';
+    const ov = getEmployeeOverrideVps(empEmail, empNama);
+    const resolvedCabang =
+      ov && ov.cabang !== undefined && ov.cabang !== ''
+        ? normalizeKlutoBranchVps(ov.cabang) || ov.cabang
+        : klutoDir.resolveEmployeeBranch(e) || normalizeKlutoBranchVps(e.cabang || e.Cabang) || (e.cabang || e.Cabang || '');
+    const rawStatus = ov && ov.status !== undefined ? ov.status : (e.status ?? e.Status ?? 'Aktif');
+    const finalStatus = normalizeEmployeeStatusVps(rawStatus);
+    const rawTipeGaji = ov && ov.tipe_gaji !== undefined ? ov.tipe_gaji : (e.tipe_gaji ?? e.Tipe_Gaji ?? 'Reguler');
+    const finalTipeGaji = normalizeTipeGajiVps(rawTipeGaji);
+    const finalKeluarTgl =
+      ov && ov.keluar_tgl !== undefined
+        ? ov.keluar_tgl
+        : e.keluar_tgl || e.Keluar_Tgl || e.resign_date || e.Resign_Date || '';
+    return {
+      _colA: e._colA || e.Timestamp || e.timestamp || '',
+      timestamp: e.timestamp || e.Timestamp || e._colA || '',
+      nama: empNama,
+      email: empEmail,
+      jabatan: ov && ov.jabatan !== undefined ? ov.jabatan : (e.jabatan || e.Jabatan || ''),
+      jam_khusus: ov && ov.jam_khusus !== undefined ? ov.jam_khusus : (e.jam_khusus || e.Jam_Khusus || e.jamkhusus || ''),
+      masuk_tgl: e.masuk_tgl || e.Masuk_Tgl || e.join_date || e.Join_Date || e.timestamp || '',
+      keluar_tgl: finalKeluarTgl,
+      status: finalStatus,
+      Status: finalStatus,
+      tipe_gaji: finalTipeGaji,
+      Tipe_Gaji: finalTipeGaji,
+      id_pegawai: ov && ov.id_pegawai !== undefined ? ov.id_pegawai : (e.id_pegawai || e['ID Pegawai'] || e.id_pos || e.id || ''),
+      cabang: resolvedCabang
+    };
+  });
 
   const extractDateKeyJkt = (val) => {
     if (!val) return '';
@@ -515,11 +771,18 @@ function slimAllHistoryPayload(raw) {
     });
   }
 
+  const mergedMasterGaji = mergeMasterGajiListVps(raw.masterGaji);
+  const mergedPotongan = mergePotonganListVps(raw.potongan);
+  const mergedHarianManual = mergeHarianManualListVps(raw.harianManual);
+
   return {
     ...raw,
     klutoBranches: klutoDir.branches,
     employees: slimEmployees,
-    history: slimHistory
+    history: slimHistory,
+    masterGaji: mergedMasterGaji,
+    potongan: mergedPotongan,
+    harianManual: mergedHarianManual
   };
 }
 
@@ -770,23 +1033,290 @@ function applyKomisiTambahanOverridesToEmployee(emp, periode) {
   return emp;
 }
 
+function applyEmployeeAndMasterGajiOverridesToEmployee(emp, periode) {
+  if (!emp || typeof emp !== 'object') return emp;
+  const empEmail = String(emp.email || emp.Email || '').toLowerCase().trim();
+  const empNama = String(emp.nama || emp.Nama || '').toLowerCase().trim();
+
+  // 1. Terapkan override data karyawan (status, keluar_tgl, jabatan, id_pegawai, tipe_gaji, cabang)
+  const empOv = getEmployeeOverrideVps(empEmail, empNama);
+  if (empOv) {
+    if (empOv.status !== undefined) {
+      emp.status = normalizeEmployeeStatusVps(empOv.status);
+    }
+    if (empOv.keluar_tgl !== undefined) {
+      emp.keluar_tgl = empOv.keluar_tgl;
+    }
+    if (empOv.jabatan !== undefined) {
+      emp.jabatan = empOv.jabatan;
+    }
+    if (empOv.id_pegawai !== undefined) {
+      emp.id_pegawai = empOv.id_pegawai;
+    }
+    if (empOv.tipe_gaji !== undefined) {
+      emp.tipe_gaji = normalizeTipeGajiVps(empOv.tipe_gaji);
+    }
+    if (empOv.cabang !== undefined) {
+      emp.cabang = empOv.cabang;
+    }
+  } else if (emp.status === undefined) {
+    emp.status = isEmployeeInactiveOnVps(empEmail, empNama, emp) ? 'Tidak Aktif' : 'Aktif';
+  }
+  emp.tipe_gaji = normalizeTipeGajiVps(emp.tipe_gaji ?? emp.Tipe_Gaji ?? 'Reguler');
+
+  // 2. Terapkan override Master_Gaji berdasarkan bulan_berlaku <= periode
+  const mgOps = Array.isArray(dbCache.masterGajiOverrides) ? dbCache.masterGajiOverrides : [];
+  const hasEmpMgOps = mgOps.some((op) => {
+    const opE = String(op.email || '').toLowerCase().trim();
+    const opN = String(op.nama || '').toLowerCase().trim();
+    return (empEmail && opE && empEmail === opE) || (empNama && opN && empNama === opN);
+  });
+
+  if (hasEmpMgOps) {
+    const baseHist = Array.isArray(emp.salary_history)
+      ? emp.salary_history.map((h) => ({ ...h, email: empEmail, nama: emp.nama || emp.Nama || '' }))
+      : [];
+    const mergedAll = mergeMasterGajiListVps(baseHist);
+    const empHist = mergedAll
+      .filter((row) => {
+        const rE = String(row.email || '').toLowerCase().trim();
+        const rN = String(row.nama || '').toLowerCase().trim();
+        return (empEmail && rE && empEmail === rE) || (empNama && rN && empNama === rN);
+      })
+      .sort((a, b) => b.bulan_berlaku.localeCompare(a.bulan_berlaku));
+
+    emp.salary_history = empHist.map(({ bulan_berlaku, gaji_pokok, uang_makan, bonus_disiplin, target_omset }) => ({
+      bulan_berlaku,
+      gaji_pokok,
+      uang_makan,
+      bonus_disiplin,
+      target_omset
+    }));
+
+    const targetP = String(periode || emp.periode || '').slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(targetP)) {
+      const effectiveRow = empHist.find((r) => r.bulan_berlaku <= targetP);
+      if (effectiveRow) {
+        const oldGP = Number(emp.gaji_pokok) || 0;
+        const oldUM = Number(emp.uang_makan) || 0;
+        const oldBD = Number(emp.bonus_disiplin) || 0;
+        const newGP = Number(effectiveRow.gaji_pokok) || 0;
+        const newUM = Number(effectiveRow.uang_makan) || 0;
+        const newBD = Number(effectiveRow.bonus_disiplin) || 0;
+        const newTO = Number(effectiveRow.target_omset) || 0;
+
+        const hariKerja = Math.max(1, Number(emp.hari_kerja) || 27);
+        const hadir = Number(emp.hadir) || 0;
+        const disiplin = Number(emp.disiplin) || 0;
+        const liburKrusial = Number(emp.libur_krusial) || 0;
+        const shWeekday = Number(emp.setengah_hari_weekday) || 0;
+        const shWeekend = Number(emp.setengah_hari_weekend) || 0;
+
+        const oldHarian = oldGP / hariKerja;
+        const newHarian = newGP / hariKerja;
+
+        const oldBasePart =
+          hadir * oldHarian +
+          disiplin * oldBD +
+          hadir * oldUM -
+          (liburKrusial * oldHarian + shWeekday * (oldHarian / 2) + shWeekend * oldHarian);
+        const newBasePart =
+          hadir * newHarian +
+          disiplin * newBD +
+          hadir * newUM -
+          (liburKrusial * newHarian + shWeekday * (newHarian / 2) + shWeekend * newHarian);
+
+        emp.gaji_pokok = newGP;
+        emp.gaji_harian = emp.tipe_gaji === 'Harian' ? Math.round(newGP) : Math.round(newHarian);
+        emp.uang_makan = newUM;
+        emp.bonus_disiplin = newBD;
+        emp.target_omset = newTO;
+        emp.effective_salary_since = effectiveRow.bulan_berlaku;
+
+        if (typeof emp.gaji_aktual === 'number' && emp.tipe_gaji === 'Reguler') {
+          emp.gaji_aktual = Math.round(emp.gaji_aktual + (newBasePart - oldBasePart));
+          emp.sisa_gaji = Math.round(emp.gaji_aktual - (Number(emp.total_kasbon) || 0));
+        }
+      }
+    }
+  }
+
+  return emp;
+}
+
+function applyPotonganAndHarianOverridesToEmployee(emp, periode) {
+  if (!emp || typeof emp !== 'object') return emp;
+  const empEmail = String(emp.email || emp.Email || '').toLowerCase().trim();
+  const empNama = String(emp.nama || emp.Nama || '').toLowerCase().trim();
+  const targetP = String(periode || emp.periode || '').slice(0, 7);
+
+  // 1. Potongan overrides
+  const rawPotList = Array.isArray(emp.potongan_list) ? emp.potongan_list : [];
+  let potList = rawPotList.map((it) => {
+    const cleanItem = String(it.item || it.keterangan || 'Potongan').trim();
+    return {
+      ...it,
+      item: cleanItem,
+      keterangan: cleanItem,
+      tanggal: normalizeKasbonDateVps(it.tanggal, targetP),
+      nominal: Number(String(it.nominal || 0).replace(/[^\d.-]/g, '')) || 0
+    };
+  });
+
+  const potOps = (Array.isArray(dbCache.potonganOverrides) ? dbCache.potonganOverrides : []).filter((op) => {
+    const opEmail = String(op.email || '').toLowerCase().trim();
+    const opNama = String(op.nama || '').toLowerCase().trim();
+    return (empEmail && opEmail && empEmail === opEmail) || (empNama && opNama && empNama === opNama);
+  });
+
+  if (potOps.length > 0) {
+    for (const op of potOps) {
+      const snaps = Array.isArray(op.previousSnapshots) ? [...op.previousSnapshots] : [];
+      if (op.oldData) snaps.push(op.oldData);
+      if (op.type === 'delete') {
+        snaps.push({ tanggal: op.tanggal, periode: op.periode, item: op.item, nominal: op.nominal });
+      }
+      for (const snap of snaps) {
+        const idx = potList.findIndex((it) => !it._overrideId && isSameKasbonItemVps(it, snap, targetP));
+        if (idx !== -1) potList.splice(idx, 1);
+      }
+      if ((op.type === 'add' || op.type === 'edit') && op.periode === targetP) {
+        const existIdx = potList.findIndex(
+          (it) => !it._overrideId && isSameKasbonItemVps(it, { tanggal: op.tanggal, nominal: op.nominal, item: op.item }, targetP)
+        );
+        const entry = {
+          item: op.item,
+          keterangan: op.item,
+          tanggal: op.tanggal,
+          nominal: op.nominal,
+          _overrideId: op.id
+        };
+        if (existIdx !== -1) potList[existIdx] = entry;
+        else potList.push(entry);
+      }
+    }
+  }
+
+  const cleanPotList = potList.map(({ _overrideId, ...rest }) => rest);
+  const oldPotTotal = Number(emp.total_potongan) || 0;
+  const newPotTotal = cleanPotList.reduce((acc, cur) => acc + (Number(cur.nominal) || 0), 0);
+  emp.potongan_list = cleanPotList;
+  emp.total_potongan = newPotTotal;
+
+  // 2. Harian manual overrides
+  const hmOps = (Array.isArray(dbCache.harianManualOverrides) ? dbCache.harianManualOverrides : []).filter((op) => {
+    const opEmail = String(op.email || '').toLowerCase().trim();
+    const opNama = String(op.nama || '').toLowerCase().trim();
+    return ((empEmail && opEmail && empEmail === opEmail) || (empNama && opNama && empNama === opNama)) && op.periode === targetP;
+  });
+  if (hmOps.length > 0) {
+    const latestHm = hmOps[hmOps.length - 1];
+    emp.hari_masuk_manual = Math.max(0, Number(latestHm.hari_masuk) || 0);
+    if (emp.tipe_gaji === 'Harian') {
+      emp.hadir = emp.hari_masuk_manual;
+    }
+  }
+
+  // 3. Recalculate gaji_aktual & sisa_gaji
+  const tipeGaji = normalizeTipeGajiVps(emp.tipe_gaji);
+  if (tipeGaji === 'Flat') {
+    const gp = Number(emp.gaji_pokok) || 0;
+    const kom = Number(emp.total_komisi) || 0;
+    const pt = Number(emp.point_rp) || 0;
+    emp.gaji_aktual = Math.round(gp + kom + pt - newPotTotal);
+    emp.sisa_gaji = Math.round(emp.gaji_aktual - (Number(emp.total_kasbon) || 0));
+  } else if (tipeGaji === 'Harian') {
+    const gp = Number(emp.gaji_pokok) || 0;
+    const um = Number(emp.uang_makan) || 0;
+    const hm = Math.max(0, Number(emp.hari_masuk_manual ?? emp.hadir ?? 0) || 0);
+    const kom = Number(emp.total_komisi) || 0;
+    const pt = Number(emp.point_rp) || 0;
+    emp.hari_masuk_manual = hm;
+    emp.hadir = hm;
+    emp.gaji_harian = Math.round(gp);
+    emp.gaji_aktual = Math.round(hm * (gp + um) + kom + pt - newPotTotal);
+    emp.sisa_gaji = Math.round(emp.gaji_aktual - (Number(emp.total_kasbon) || 0));
+  } else if (typeof emp.gaji_aktual === 'number' && newPotTotal !== oldPotTotal) {
+    emp.gaji_aktual = Math.round(emp.gaji_aktual - (newPotTotal - oldPotTotal));
+    emp.sisa_gaji = Math.round(emp.gaji_aktual - (Number(emp.total_kasbon) || 0));
+  }
+
+  return emp;
+}
+
 function applyKasbonOverridesToSalaryPayload(periode, salaryPayload) {
   if (!salaryPayload || typeof salaryPayload !== 'object') return salaryPayload;
   if (Array.isArray(salaryPayload.data)) {
-    salaryPayload.data = salaryPayload.data.map((emp) => {
+    const baseData = [...salaryPayload.data];
+    const addedList = Array.isArray(dbCache.addedEmployees) ? dbCache.addedEmployees : [];
+    for (const added of addedList) {
+      const aEmail = String(added.email || '').toLowerCase().trim();
+      const aNama = String(added.nama || '').toLowerCase().trim();
+      const exists = baseData.some((e) => {
+        const em = String(e.email || e.Email || '').toLowerCase().trim();
+        const nm = String(e.nama || e.Nama || '').toLowerCase().trim();
+        return (aEmail && em === aEmail) || (aNama && nm === aNama);
+      });
+      if (!exists) {
+        baseData.push({
+          nama: added.nama || '',
+          email: aEmail,
+          jabatan: added.jabatan || '',
+          cabang: added.cabang || '',
+          id_pegawai: added.id_pegawai || '',
+          status: 'Aktif',
+          tipe_gaji: normalizeTipeGajiVps(added.tipe_gaji || 'Flat'),
+          hari_masuk_manual: 0,
+          joinDate: added.masuk_tgl || added.timestamp || '',
+          join_date: added.masuk_tgl || added.timestamp || '',
+          keluar_tgl: '',
+          gaji_pokok: Number(added.gaji_pokok) || 0,
+          gaji_harian: Number(added.gaji_pokok) || 0,
+          uang_makan: Number(added.uang_makan) || 0,
+          bonus_disiplin: Number(added.bonus_disiplin) || 0,
+          target_omset: Number(added.target_omset) || 0,
+          hadir: 0,
+          disiplin: 0,
+          telat: 0,
+          total_point: 0,
+          point_rp: 0,
+          total_komisi: 0,
+          komisi_tambahan: 0,
+          komisi_tambahan_list: [],
+          total_potongan: 0,
+          potongan_list: [],
+          total_kasbon: 0,
+          kasbon_list: [],
+          total_transferred: 0,
+          transfer_list: [],
+          bonus_absen: 0,
+          gaji_aktual: 0,
+          sisa_gaji: 0,
+          periode: periode || '',
+          hari_kerja: 27,
+          _hasFullDetails: true
+        });
+      }
+    }
+    salaryPayload.data = baseData.map((emp) => {
       const p = periode || emp.periode || '';
-      const withKasbon = applyKasbonOverridesToEmployee({ ...emp }, p);
-      return applyKomisiTambahanOverridesToEmployee(withKasbon, p);
+      const withMaster = applyEmployeeAndMasterGajiOverridesToEmployee({ ...emp }, p);
+      const withKasbon = applyKasbonOverridesToEmployee(withMaster, p);
+      const withKom = applyKomisiTambahanOverridesToEmployee(withKasbon, p);
+      return applyPotonganAndHarianOverridesToEmployee(withKom, p);
     });
   } else if (
     Array.isArray(salaryPayload.kasbon) ||
     Array.isArray(salaryPayload.kasbon_list) ||
     Array.isArray(salaryPayload.komisi_tambahan) ||
-    Array.isArray(salaryPayload.komisi_tambahan_list)
+    Array.isArray(salaryPayload.komisi_tambahan_list) ||
+    salaryPayload.gaji_pokok !== undefined
   ) {
     const p = periode || salaryPayload.periode || '';
+    applyEmployeeAndMasterGajiOverridesToEmployee(salaryPayload, p);
     applyKasbonOverridesToEmployee(salaryPayload, p);
     applyKomisiTambahanOverridesToEmployee(salaryPayload, p);
+    applyPotonganAndHarianOverridesToEmployee(salaryPayload, p);
   }
   return salaryPayload;
 }
@@ -1367,12 +1897,66 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 200, { status: 'sukses', ...klutoSyncStatus, isVpsActive: true }, req);
         }
 
+        // Login selalu dicek langsung (tidak pernah pakai stale cache) + blokir akun Tidak Aktif
+        if (action === 'login') {
+          if (email && isEmployeeInactiveOnVps(email, '')) {
+            return sendJson(
+              res,
+              200,
+              {
+                status: 'error',
+                inactive: true,
+                message: 'Akun Anda sudah tidak aktif. Silakan hubungi HR.'
+              },
+              req
+            );
+          }
+          const upstream = await fetch(`${GAS_URL}?${qs}`);
+          const data = await upstream.json();
+          if (data && data.status === 'sukses' && isEmployeeInactiveOnVps(email || data.email, data.nama, data)) {
+            return sendJson(
+              res,
+              200,
+              {
+                status: 'error',
+                inactive: true,
+                message: 'Akun Anda sudah tidak aktif. Silakan hubungi HR.'
+              },
+              req
+            );
+          }
+          return sendJson(res, 200, data, req);
+        }
+
+        const decorateInitialDataVps = (dataObj) => {
+          if (!dataObj || typeof dataObj !== 'object') return dataObj;
+          const clone = { ...dataObj };
+          const prof = clone.userProfile ? { ...clone.userProfile } : null;
+          const empOv = getEmployeeOverrideVps(email || prof?.email, prof?.nama);
+          if (prof && empOv) {
+            if (empOv.status !== undefined) prof.status = normalizeEmployeeStatusVps(empOv.status);
+            if (empOv.keluar_tgl !== undefined) prof.keluar_tgl = empOv.keluar_tgl;
+            if (empOv.jabatan !== undefined) prof.jabatan = empOv.jabatan;
+            if (empOv.jam_khusus !== undefined) prof.jamKhusus = empOv.jam_khusus;
+            if (empOv.id_pegawai !== undefined) prof.id_pegawai = empOv.id_pegawai;
+          }
+          const inactiveNow = isEmployeeInactiveOnVps(email || prof?.email, prof?.nama, prof);
+          if (prof) {
+            prof.status = inactiveNow ? 'Tidak Aktif' : (prof.status || 'Aktif');
+            prof.is_inactive = inactiveNow;
+            clone.userProfile = prof;
+          }
+          clone.accountInactive = Boolean(clone.accountInactive || inactiveNow);
+          return clone;
+        };
+
         const fetchInitialFromGas = async () => {
           const upstream = await fetch(`${GAS_URL}?${qs}`);
           const data = await upstream.json();
           if (data && data.status !== 'error') {
-            dbCache.initialDataByEmail[email] = data;
+            dbCache.initialDataByEmail[email] = decorateInitialDataVps(data);
             saveDb();
+            return dbCache.initialDataByEmail[email];
           }
           return data;
         };
@@ -1380,14 +1964,14 @@ const server = http.createServer(async (req, res) => {
         if (action === 'get_initial_data' && email) {
           if (!forceRefresh && dbCache.initialDataByEmail[email]) {
             fetchInitialFromGas().catch(() => {});
-            return sendJson(res, 200, dbCache.initialDataByEmail[email], req);
+            return sendJson(res, 200, decorateInitialDataVps(dbCache.initialDataByEmail[email]), req);
           }
           try {
             const data = await fetchInitialFromGas();
             return sendJson(res, 200, data, req);
           } catch (e) {
             if (dbCache.initialDataByEmail[email]) {
-              return sendJson(res, 200, dbCache.initialDataByEmail[email], req);
+              return sendJson(res, 200, decorateInitialDataVps(dbCache.initialDataByEmail[email]), req);
             }
             throw e;
           }
@@ -1626,10 +2210,22 @@ const server = http.createServer(async (req, res) => {
 
         // INSTANT ABSEN DI VPS (< 0.05 detik): Simpan foto di VPS + antrekan ke Google Sheets di latar belakang
         if (postType === 'absen') {
+          const emailKey = (payload.email || '').toLowerCase().trim();
+          if (isEmployeeInactiveOnVps(emailKey, payload.nama)) {
+            return sendJson(
+              res,
+              200,
+              {
+                status: 'error',
+                inactive: true,
+                message: 'Akun Anda sudah tidak aktif. Silakan hubungi HR.'
+              },
+              req
+            );
+          }
           const clickTime = payload.timestamp ? new Date(payload.timestamp) : new Date();
           const timestampMs = isNaN(clickTime.getTime()) ? Date.now() : clickTime.getTime();
           const isoTime = new Date(timestampMs).toISOString();
-          const emailKey = (payload.email || '').toLowerCase().trim();
           const targetJenis = String(payload.jenis || 'Masuk').toLowerCase().trim();
 
           const toJktDateKey = (val) => {
@@ -2047,6 +2643,413 @@ const server = http.createServer(async (req, res) => {
           );
         }
 
+        // Update Data & Status Karyawan secara instan (< 0.05 detik) di VPS + sinkron ke Google Sheets di latar belakang
+        if (postType === 'update_employee') {
+          if (!dbCache.employeeOverrides || typeof dbCache.employeeOverrides !== 'object') {
+            dbCache.employeeOverrides = {};
+          }
+          const eLow = String(payload.email || '').toLowerCase().trim();
+          const nLow = String(payload.nama || '').toLowerCase().trim();
+          const existing = getEmployeeOverrideVps(eLow, nLow) || {};
+          const updatedOv = {
+            ...existing,
+            email: eLow || existing.email || '',
+            nama: payload.nama || existing.nama || '',
+            ...(payload.status !== undefined ? { status: normalizeEmployeeStatusVps(payload.status) } : {}),
+            ...(payload.keluar_tgl !== undefined ? { keluar_tgl: String(payload.keluar_tgl || '').trim() } : {}),
+            ...(payload.jabatan !== undefined ? { jabatan: String(payload.jabatan || '').trim() } : {}),
+            ...(payload.jam_khusus !== undefined ? { jam_khusus: String(payload.jam_khusus || '').trim() } : {}),
+            ...(payload.id_pegawai !== undefined ? { id_pegawai: String(payload.id_pegawai || '').trim() } : {}),
+            ...(payload.tipe_gaji !== undefined ? { tipe_gaji: normalizeTipeGajiVps(payload.tipe_gaji) } : {}),
+            ...(payload.cabang !== undefined ? { cabang: String(payload.cabang || '').trim() } : {}),
+            updatedAt: Date.now()
+          };
+          if (updatedOv.status === 'Aktif' && payload.keluar_tgl === undefined) {
+            updatedOv.keluar_tgl = '';
+          }
+          if (eLow) dbCache.employeeOverrides[`e:${eLow}`] = updatedOv;
+          if (nLow) dbCache.employeeOverrides[`n:${nLow}`] = updatedOv;
+
+          // Segera perbarui cache initialDataByEmail, get_all_history, dan salaryCache di RAM VPS
+          if (eLow && dbCache.initialDataByEmail[eLow]) {
+            const cachedInit = dbCache.initialDataByEmail[eLow];
+            if (cachedInit.userProfile) {
+              if (updatedOv.status !== undefined) cachedInit.userProfile.status = updatedOv.status;
+              if (updatedOv.keluar_tgl !== undefined) cachedInit.userProfile.keluar_tgl = updatedOv.keluar_tgl;
+              if (updatedOv.jabatan !== undefined) cachedInit.userProfile.jabatan = updatedOv.jabatan;
+              if (updatedOv.jam_khusus !== undefined) cachedInit.userProfile.jamKhusus = updatedOv.jam_khusus;
+              if (updatedOv.id_pegawai !== undefined) cachedInit.userProfile.id_pegawai = updatedOv.id_pegawai;
+              cachedInit.userProfile.is_inactive = updatedOv.status === 'Tidak Aktif';
+            }
+            cachedInit.accountInactive = updatedOv.status === 'Tidak Aktif';
+          }
+
+          for (const k of Object.keys(dbCache.salaryCache || {})) {
+            if (k.startsWith('get_all_history') && dbCache.salaryCache[k]) {
+              dbCache.salaryCache[k] = slimAllHistoryPayload(dbCache.salaryCache[k]);
+            } else if (k.startsWith('all_salary__') && dbCache.salaryCache[k]) {
+              const per = k.replace('all_salary__', '');
+              dbCache.salaryCache[k] = applyKasbonOverridesToSalaryPayload(per, dbCache.salaryCache[k]);
+            } else if (k.startsWith('salary__') && dbCache.salaryCache[k]) {
+              const per = k.split('__')[2] || '';
+              dbCache.salaryCache[k] = applyKasbonOverridesToSalaryPayload(per, dbCache.salaryCache[k]);
+            }
+          }
+          saveDb();
+
+          fetch(GAS_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload)
+          })
+            .then(() => prewarmVpsCaches().catch(() => {}))
+            .catch((e) => console.warn('Background GAS update_employee sync warning:', e.message));
+
+          return sendJson(
+            res,
+            200,
+            {
+              status: 'sukses',
+              savedOnVps: true,
+              employee: updatedOv,
+              message: 'Data karyawan berhasil diperbarui.'
+            },
+            req
+          );
+        }
+
+        // Tambah Karyawan Baru (Non-App Flat / Harian / Reguler) secara instan di VPS + sinkron ke Google Sheets
+        if (postType === 'add_employee') {
+          if (!Array.isArray(dbCache.addedEmployees)) dbCache.addedEmployees = [];
+          if (!Array.isArray(dbCache.masterGajiOverrides)) dbCache.masterGajiOverrides = [];
+
+          const nama = String(payload.nama || '').trim();
+          if (!nama) {
+            return sendJson(res, 200, { status: 'error', message: 'Nama karyawan wajib diisi.' }, req);
+          }
+          const tipeGaji = normalizeTipeGajiVps(payload.tipe_gaji || 'Flat');
+          const slug = nama.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '') || 'staff';
+          const email = String(payload.email || '').toLowerCase().trim() || `nonapp.${slug}.${Date.now() % 100000}@flowsalon.local`;
+          const masukTgl = String(payload.masuk_tgl || new Date().toISOString().slice(0, 10)).trim();
+          const bulanBerlaku = String(payload.bulan_berlaku || masukTgl.slice(0, 7)).slice(0, 7);
+          const gajiPokok = Number(String(payload.gaji_pokok ?? 0).replace(/[^\d.-]/g, '')) || 0;
+          const uangMakan = Number(String(payload.uang_makan ?? 0).replace(/[^\d.-]/g, '')) || 0;
+          const bonusDisiplin = Number(String(payload.bonus_disiplin ?? 0).replace(/[^\d.-]/g, '')) || 0;
+          const targetOmset = Number(String(payload.target_omset ?? 0).replace(/[^\d.-]/g, '')) || 0;
+
+          const newEmpRecord = {
+            timestamp: masukTgl,
+            masuk_tgl: masukTgl,
+            nama,
+            email,
+            jabatan: String(payload.jabatan || (tipeGaji === 'Flat' ? 'Cuci / OB' : tipeGaji === 'Harian' ? 'Parkir / Harian' : 'Staff')).trim(),
+            cabang: String(payload.cabang || '').trim(),
+            id_pegawai: String(payload.id_pegawai || '').trim(),
+            status: 'Aktif',
+            Status: 'Aktif',
+            tipe_gaji: tipeGaji,
+            Tipe_Gaji: tipeGaji,
+            keluar_tgl: '',
+            gaji_pokok: gajiPokok,
+            uang_makan: uangMakan,
+            bonus_disiplin: bonusDisiplin,
+            target_omset: targetOmset
+          };
+
+          dbCache.addedEmployees.push(newEmpRecord);
+          if (/^\d{4}-\d{2}$/.test(bulanBerlaku) && (gajiPokok > 0 || uangMakan > 0 || bonusDisiplin > 0 || targetOmset > 0)) {
+            dbCache.masterGajiOverrides.push({
+              id: `mg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              type: 'upsert',
+              email,
+              nama,
+              id_pegawai: newEmpRecord.id_pegawai,
+              bulan_berlaku: bulanBerlaku,
+              old_bulan_berlaku: bulanBerlaku,
+              gaji_pokok: gajiPokok,
+              uang_makan: uangMakan,
+              bonus_disiplin: bonusDisiplin,
+              target_omset: targetOmset,
+              updatedAt: Date.now()
+            });
+          }
+
+          for (const k of Object.keys(dbCache.salaryCache || {})) {
+            if (k.startsWith('get_all_history') && dbCache.salaryCache[k]) {
+              dbCache.salaryCache[k] = slimAllHistoryPayload(dbCache.salaryCache[k]);
+            } else if (k.startsWith('all_salary__') && dbCache.salaryCache[k]) {
+              const per = k.replace('all_salary__', '');
+              dbCache.salaryCache[k] = applyKasbonOverridesToSalaryPayload(per, dbCache.salaryCache[k]);
+            }
+          }
+          saveDb();
+
+          const gasPayload = { ...payload, email, nama, tipe_gaji: tipeGaji, masuk_tgl: masukTgl, bulan_berlaku: bulanBerlaku };
+          fetch(GAS_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(gasPayload)
+          })
+            .then(() => prewarmVpsCaches().catch(() => {}))
+            .catch((e) => console.warn('Background GAS add_employee sync warning:', e.message));
+
+          return sendJson(
+            res,
+            200,
+            {
+              status: 'sukses',
+              savedOnVps: true,
+              email,
+              nama,
+              tipe_gaji: tipeGaji,
+              cabang: newEmpRecord.cabang,
+              jabatan: newEmpRecord.jabatan,
+              masuk_tgl: masukTgl,
+              message: 'Karyawan berhasil ditambahkan.'
+            },
+            req
+          );
+        }
+
+        // Simpan / Hapus Potongan Manual secara instan di VPS + sinkron ke Google Sheets
+        if (postType === 'submit_potongan' || postType === 'delete_potongan') {
+          if (!Array.isArray(dbCache.potonganOverrides)) dbCache.potonganOverrides = [];
+          const eLow = String(payload.email || '').toLowerCase().trim();
+          const namaStr = String(payload.nama || '').trim();
+          const namaLow = namaStr.toLowerCase();
+          const tanggal = normalizeKasbonDateVps(payload.tanggal || new Date().toISOString().slice(0, 10));
+          const periode = tanggal.slice(0, 7);
+          const item = String(payload.item || payload.keterangan || 'Potongan').trim();
+          const nominal = Number(String(payload.nominal || 0).replace(/[^\d.-]/g, '')) || 0;
+
+          const isSameEmp = (op) => {
+            const opE = String(op.email || '').toLowerCase().trim();
+            const opN = String(op.nama || '').toLowerCase().trim();
+            return (eLow && opE && eLow === opE) || (namaLow && opN && namaLow === opN);
+          };
+
+          if (postType === 'submit_potongan') {
+            if (payload.isEdit && payload.oldData) {
+              const oldTanggal = normalizeKasbonDateVps(payload.oldData.tanggal, periode);
+              const oldPeriode = oldTanggal ? oldTanggal.slice(0, 7) : periode;
+              const oldNominal = Number(String(payload.oldData.nominal || 0).replace(/[^\d.-]/g, '')) || 0;
+              const oldItem = String(payload.oldData.item || payload.oldData.keterangan || '').trim();
+              const existIdx = dbCache.potonganOverrides.findIndex(
+                (op) => op.type !== 'delete' && isSameEmp(op) && isSameKasbonItemVps(op, { tanggal: oldTanggal, nominal: oldNominal, item: oldItem }, oldPeriode)
+              );
+              if (existIdx !== -1) {
+                const prev = dbCache.potonganOverrides[existIdx];
+                const snaps = Array.isArray(prev.previousSnapshots) ? [...prev.previousSnapshots] : [];
+                snaps.push({ tanggal: prev.tanggal, periode: prev.periode, nominal: prev.nominal, item: prev.item });
+                dbCache.potonganOverrides[existIdx] = { ...prev, tanggal, periode, item, nominal, previousSnapshots: snaps, updatedAt: Date.now() };
+              } else {
+                dbCache.potonganOverrides.push({
+                  id: `pot_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                  type: 'edit',
+                  email: eLow,
+                  nama: namaStr,
+                  tanggal,
+                  periode,
+                  item,
+                  nominal,
+                  oldData: { tanggal: oldTanggal, periode: oldPeriode, item: oldItem, nominal: oldNominal },
+                  previousSnapshots: [{ tanggal: oldTanggal, periode: oldPeriode, item: oldItem, nominal: oldNominal }],
+                  updatedAt: Date.now()
+                });
+              }
+            } else {
+              dbCache.potonganOverrides.push({
+                id: `pot_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                type: 'add',
+                email: eLow,
+                nama: namaStr,
+                tanggal,
+                periode,
+                item,
+                nominal,
+                previousSnapshots: [],
+                updatedAt: Date.now()
+              });
+            }
+          } else {
+            const existIdx = dbCache.potonganOverrides.findIndex(
+              (op) => op.type !== 'delete' && isSameEmp(op) && isSameKasbonItemVps(op, { tanggal, nominal, item }, periode)
+            );
+            if (existIdx !== -1) {
+              const prev = dbCache.potonganOverrides[existIdx];
+              const snaps = Array.isArray(prev.previousSnapshots) ? [...prev.previousSnapshots] : [];
+              snaps.push({ tanggal: prev.tanggal, periode: prev.periode, nominal: prev.nominal, item: prev.item });
+              dbCache.potonganOverrides[existIdx] = { ...prev, type: 'delete', previousSnapshots: snaps, updatedAt: Date.now() };
+            } else {
+              dbCache.potonganOverrides.push({
+                id: `pot_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                type: 'delete',
+                email: eLow,
+                nama: namaStr,
+                tanggal,
+                periode,
+                item,
+                nominal,
+                previousSnapshots: [{ tanggal, periode, item, nominal }],
+                updatedAt: Date.now()
+              });
+            }
+          }
+
+          for (const k of Object.keys(dbCache.salaryCache || {})) {
+            if (k.startsWith('get_all_history') && dbCache.salaryCache[k]) {
+              dbCache.salaryCache[k] = slimAllHistoryPayload(dbCache.salaryCache[k]);
+            } else if (k.startsWith('all_salary__') && dbCache.salaryCache[k]) {
+              const per = k.replace('all_salary__', '');
+              dbCache.salaryCache[k] = applyKasbonOverridesToSalaryPayload(per, dbCache.salaryCache[k]);
+            }
+          }
+          saveDb();
+
+          fetch(GAS_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload)
+          })
+            .then(() => prewarmVpsCaches().catch(() => {}))
+            .catch((e) => console.warn(`Background GAS ${postType} sync warning:`, e.message));
+
+          return sendJson(
+            res,
+            200,
+            {
+              status: 'sukses',
+              savedOnVps: true,
+              message:
+                postType === 'delete_potongan'
+                  ? 'Potongan berhasil dihapus.'
+                  : payload.isEdit
+                  ? 'Potongan berhasil diperbarui.'
+                  : 'Potongan berhasil ditambahkan.'
+            },
+            req
+          );
+        }
+
+        // Simpan Jumlah Hari Masuk Manual (Karyawan Harian) secara instan di VPS + sinkron ke Google Sheets
+        if (postType === 'upsert_harian_manual') {
+          if (!Array.isArray(dbCache.harianManualOverrides)) dbCache.harianManualOverrides = [];
+          const eLow = String(payload.email || '').toLowerCase().trim();
+          const namaStr = String(payload.nama || '').trim();
+          const periodeStr = String(payload.periode || '').slice(0, 7);
+          const hariMasuk = Math.max(0, Number(String(payload.hari_masuk ?? 0).replace(/[^\d.-]/g, '')) || 0);
+          const catatan = String(payload.catatan || '').trim();
+
+          if (!/^\d{4}-\d{2}$/.test(periodeStr)) {
+            return sendJson(res, 200, { status: 'error', message: 'Periode tidak valid (YYYY-MM).' }, req);
+          }
+
+          dbCache.harianManualOverrides.push({
+            id: `hm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            email: eLow,
+            nama: namaStr,
+            periode: periodeStr,
+            hari_masuk: hariMasuk,
+            catatan,
+            updatedAt: Date.now()
+          });
+
+          for (const k of Object.keys(dbCache.salaryCache || {})) {
+            if (k.startsWith('get_all_history') && dbCache.salaryCache[k]) {
+              dbCache.salaryCache[k] = slimAllHistoryPayload(dbCache.salaryCache[k]);
+            } else if (k.startsWith('all_salary__') && dbCache.salaryCache[k]) {
+              const per = k.replace('all_salary__', '');
+              dbCache.salaryCache[k] = applyKasbonOverridesToSalaryPayload(per, dbCache.salaryCache[k]);
+            }
+          }
+          saveDb();
+
+          fetch(GAS_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload)
+          })
+            .then(() => prewarmVpsCaches().catch(() => {}))
+            .catch((e) => console.warn('Background GAS upsert_harian_manual sync warning:', e.message));
+
+          return sendJson(
+            res,
+            200,
+            {
+              status: 'sukses',
+              savedOnVps: true,
+              hari_masuk: hariMasuk,
+              message: 'Jumlah hari masuk berhasil disimpan.'
+            },
+            req
+          );
+        }
+
+        // Simpan / Hapus Master_Gaji (berlaku mulai bulan tertentu) secara instan (< 0.05 detik) di VPS + sinkron ke Google Sheets
+        if (postType === 'upsert_master_gaji' || postType === 'delete_master_gaji') {
+          if (!Array.isArray(dbCache.masterGajiOverrides)) {
+            dbCache.masterGajiOverrides = [];
+          }
+          const eLow = String(payload.email || '').toLowerCase().trim();
+          const namaStr = String(payload.nama || '').trim();
+          const bulanBerlaku = String(payload.bulan_berlaku || payload.periode || '').slice(0, 7);
+          const oldBulan = String(payload.old_bulan_berlaku || '').slice(0, 7);
+
+          if (!/^\d{4}-\d{2}$/.test(bulanBerlaku)) {
+            return sendJson(res, 200, { status: 'error', message: 'Bulan berlaku gaji tidak valid (YYYY-MM).' }, req);
+          }
+
+          dbCache.masterGajiOverrides.push({
+            id: `mg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            type: postType === 'delete_master_gaji' ? 'delete' : 'upsert',
+            email: eLow,
+            nama: namaStr,
+            id_pegawai: String(payload.id_pegawai || '').trim(),
+            bulan_berlaku: bulanBerlaku,
+            old_bulan_berlaku: oldBulan || bulanBerlaku,
+            gaji_pokok: Number(String(payload.gaji_pokok ?? 0).replace(/[^\d.-]/g, '')) || 0,
+            uang_makan: Number(String(payload.uang_makan ?? 0).replace(/[^\d.-]/g, '')) || 0,
+            bonus_disiplin: Number(String(payload.bonus_disiplin ?? 0).replace(/[^\d.-]/g, '')) || 0,
+            target_omset: Number(String(payload.target_omset ?? 0).replace(/[^\d.-]/g, '')) || 0,
+            updatedAt: Date.now()
+          });
+
+          for (const k of Object.keys(dbCache.salaryCache || {})) {
+            if (k.startsWith('get_all_history') && dbCache.salaryCache[k]) {
+              dbCache.salaryCache[k] = slimAllHistoryPayload(dbCache.salaryCache[k]);
+            } else if (k.startsWith('all_salary__') && dbCache.salaryCache[k]) {
+              const per = k.replace('all_salary__', '');
+              dbCache.salaryCache[k] = applyKasbonOverridesToSalaryPayload(per, dbCache.salaryCache[k]);
+            } else if (k.startsWith('salary__') && dbCache.salaryCache[k]) {
+              const per = k.split('__')[2] || '';
+              dbCache.salaryCache[k] = applyKasbonOverridesToSalaryPayload(per, dbCache.salaryCache[k]);
+            }
+          }
+          saveDb();
+
+          fetch(GAS_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload)
+          })
+            .then(() => prewarmVpsCaches().catch(() => {}))
+            .catch((e) => console.warn(`Background GAS ${postType} sync warning:`, e.message));
+
+          return sendJson(
+            res,
+            200,
+            {
+              status: 'sukses',
+              savedOnVps: true,
+              message:
+                postType === 'delete_master_gaji'
+                  ? 'Riwayat gaji berhasil dihapus.'
+                  : 'Pengaturan gaji berhasil disimpan.'
+            },
+            req
+          );
+        }
+
         // Untuk POST lainnya, teruskan ke Google Sheets
         const upstream = await fetch(GAS_URL, {
           method: 'POST',
@@ -2147,11 +3150,28 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+    const stat = fs.statSync(filePath);
     const ext = path.extname(filePath).toLowerCase();
     const isHtmlOrManifest = ext === '.html' || ext === '.json';
+    const isCodeAsset = ext === '.js' || ext === '.mjs' || ext === '.css';
+    const etag = `"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+
+    if (isCodeAsset && req.headers['if-none-match'] === etag) {
+      res.writeHead(304, {
+        ETag: etag,
+        'Cache-Control': 'no-cache, must-revalidate'
+      });
+      return res.end();
+    }
+
     res.writeHead(200, {
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-      'Cache-Control': isHtmlOrManifest ? 'no-cache, no-store, must-revalidate' : 'public, max-age=3600'
+      ETag: etag,
+      'Cache-Control': isHtmlOrManifest
+        ? 'no-cache, no-store, must-revalidate'
+        : isCodeAsset
+        ? 'no-cache, must-revalidate'
+        : 'public, max-age=86400'
     });
     return fs.createReadStream(filePath).pipe(res);
   }

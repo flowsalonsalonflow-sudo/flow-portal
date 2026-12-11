@@ -1,10 +1,11 @@
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { api } from '../services/apiService';
 import { User } from '../types';
 
 interface LoginProps {
   onLogin: (u: User) => void;
+  initialNotice?: string | null;
 }
 
 // Helper component for Input with Label
@@ -24,13 +25,21 @@ const InputGroup = ({ label, type = "text", value, onChange, placeholder, requir
   </div>
 );
 
-export const Login: React.FC<LoginProps> = ({ onLogin }) => {
+export const Login: React.FC<LoginProps> = ({ onLogin, initialNotice }) => {
   const [isSignup, setIsSignup] = useState(false);
   const [loading, setLoading] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   
   // Notification State
-  const [notification, setNotification] = useState<{ msg: string, type: 'success' | 'error' } | null>(null);
+  const [notification, setNotification] = useState<{ msg: string, type: 'success' | 'error' } | null>(
+    initialNotice ? { msg: initialNotice, type: 'error' } : null
+  );
+
+  useEffect(() => {
+    if (initialNotice) {
+      setNotification({ msg: initialNotice, type: 'error' });
+    }
+  }, [initialNotice]);
   
   // Login State
   const [email, setEmail] = useState('');

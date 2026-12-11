@@ -24,12 +24,17 @@ import {
   BarChart3,
   Building2,
   Percent,
-  Award
+  Award,
+  UserCheck,
+  UserX,
+  UserPlus,
+  SlidersHorizontal
 } from 'lucide-react';
 import { 
   api 
 } from '../services/apiService';
 import { getAllowedLibur, getStandardWorkDays } from '../services/policyConfig';
+import { isStatusInactive, normalizeTipeGaji, TipeGaji } from '../types';
 
 const SkeletonItem = ({ className = "" }: { className?: string }) => (
   <div className={`skeleton-shimmer rounded-xl ${className}`} />
@@ -178,7 +183,13 @@ interface DashboardData {
   gajiStats: (EmployeeProfile & { 
     sisa_gaji: number;
     gaji_aktual: number;
+    gaji_pokok?: number;
+    hadir?: number;
     total_kasbon: number;
+    total_potongan?: number;
+    potongan_list?: any[];
+    tipe_gaji?: TipeGaji;
+    hari_masuk_manual?: number;
     bonus_absen: number;
     total_komisi: number;
     total_point: number;
@@ -192,6 +203,11 @@ interface DashboardData {
     komisi_produk?: number;
     komisi_tambahan?: number;
     komisi_tambahan_list?: any[];
+    kasbon_list?: any[];
+    import_komisi?: any[];
+    transaksi_prod?: any[];
+    point_produk?: any[];
+    _hasFullDetails?: boolean;
     gaji_treatment_all?: number;
     gaji_kehadiran_net?: number;
     total_products_sold?: number;
@@ -207,6 +223,9 @@ interface DashboardData {
 const hrHubMemoryCache: {
   attendanceData: any[];
   employeeData: any[];
+  masterGajiData: any[];
+  potonganData: any[];
+  harianManualData: any[];
   hariKhusus: any[];
   hariLibur: any[];
   hariIzin: any[];
@@ -216,6 +235,9 @@ const hrHubMemoryCache: {
 } = {
   attendanceData: [],
   employeeData: [],
+  masterGajiData: [],
+  potonganData: [],
+  harianManualData: [],
   hariKhusus: [],
   hariLibur: [],
   hariIzin: [],
@@ -225,7 +247,7 @@ const hrHubMemoryCache: {
 };
 
 export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (val: any) => void, onSalaryDetailToggle?: (isOpen: boolean) => void }> = ({ externalSelectedStat, onExternalSelect, onSalaryDetailToggle }) => {
-  const [activeTab, setActiveTab] = useState<'harian' | 'performa' | 'gaji' | 'omset'>('harian');
+  const [activeTab, setActiveTab] = useState<'harian' | 'performa' | 'gaji' | 'omset' | 'karyawan'>('harian');
   
   // Safe LocalStorage Wrapper
   const safeSetItem = (key: string, value: string) => {
@@ -279,6 +301,124 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       return saved ? JSON.parse(saved) : [];
     } catch (e) { return []; }
   });
+  const [masterGajiData, setMasterGajiData] = useState<any[]>(() => {
+    if (hrHubMemoryCache.masterGajiData.length > 0) return hrHubMemoryCache.masterGajiData;
+    try {
+      const saved = localStorage.getItem('glow_master_gaji_cache');
+      const parsed = saved ? JSON.parse(saved) : [];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        hrHubMemoryCache.masterGajiData = parsed;
+      }
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) { return []; }
+  });
+  const [potonganData, setPotonganData] = useState<any[]>(() => {
+    if (hrHubMemoryCache.potonganData.length > 0) return hrHubMemoryCache.potonganData;
+    try {
+      const saved = localStorage.getItem('glow_potongan_cache');
+      const parsed = saved ? JSON.parse(saved) : [];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        hrHubMemoryCache.potonganData = parsed;
+      }
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) { return []; }
+  });
+  const [harianManualData, setHarianManualData] = useState<any[]>(() => {
+    if (hrHubMemoryCache.harianManualData.length > 0) return hrHubMemoryCache.harianManualData;
+    try {
+      const saved = localStorage.getItem('glow_harian_manual_cache');
+      const parsed = saved ? JSON.parse(saved) : [];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        hrHubMemoryCache.harianManualData = parsed;
+      }
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) { return []; }
+  });
+  const [empStatusFilter, setEmpStatusFilter] = useState<'Aktif' | 'Tidak Aktif' | 'Semua'>('Aktif');
+  const [empBranchFilter, setEmpBranchFilter] = useState<string>('Semua');
+  const [empSearchTerm, setEmpSearchTerm] = useState<string>('');
+  const [editingEmployee, setEditingEmployee] = useState<{
+    nama: string;
+    email: string;
+    status: 'Aktif' | 'Tidak Aktif';
+    keluar_tgl: string;
+    jabatan: string;
+    jam_khusus: string;
+    id_pegawai: string;
+    tipe_gaji: TipeGaji;
+    cabang: string;
+  } | null>(null);
+  const [isSavingEmployee, setIsSavingEmployee] = useState(false);
+  const [showAddEmployeeModal, setShowAddEmployeeModal] = useState(false);
+  const [addEmployeeForm, setAddEmployeeForm] = useState<{
+    nama: string;
+    jabatan: string;
+    cabang: string;
+    tipe_gaji: TipeGaji;
+    bulan_berlaku: string;
+    gaji_pokok: string;
+    uang_makan: string;
+    email: string;
+    password: string;
+  }>({
+    nama: '',
+    jabatan: 'Cuci / OB',
+    cabang: 'Pagebangan',
+    tipe_gaji: 'Flat',
+    bulan_berlaku: new Date().toLocaleDateString('en-CA').slice(0, 7),
+    gaji_pokok: '',
+    uang_makan: '',
+    email: '',
+    password: ''
+  });
+  const [isAddingEmployee, setIsAddingEmployee] = useState(false);
+  const [potonganDialog, setPotonganDialog] = useState<{
+    show: boolean;
+    isEdit: boolean;
+    data: {
+      tanggal: string;
+      item: string;
+      nominal: string;
+      email: string;
+      nama: string;
+      oldData?: { tanggal: string; item: string; nominal: number };
+    };
+  }>({
+    show: false,
+    isEdit: false,
+    data: { tanggal: new Date().toISOString().slice(0, 10), item: '', nominal: '', email: '', nama: '' }
+  });
+  const [isSubmittingPotongan, setIsSubmittingPotongan] = useState(false);
+  const [harianManualDraft, setHarianManualDraft] = useState<string>('');
+  const [isSavingHarianManual, setIsSavingHarianManual] = useState(false);
+  const [editingSalaryTarget, setEditingSalaryTarget] = useState<{
+    nama: string;
+    email: string;
+    id_pegawai: string;
+    jabatan: string;
+    tipe_gaji: TipeGaji;
+  } | null>(null);
+  const [salaryForm, setSalaryForm] = useState<{
+    bulan_berlaku: string;
+    old_bulan_berlaku: string;
+    gaji_pokok: string;
+    uang_makan: string;
+    bonus_disiplin: string;
+    target_omset: string;
+    isEditingExisting: boolean;
+  }>({
+    bulan_berlaku: new Date().toISOString().slice(0, 7),
+    old_bulan_berlaku: '',
+    gaji_pokok: '',
+    uang_makan: '',
+    bonus_disiplin: '',
+    target_omset: '',
+    isEditingExisting: false
+  });
+  const [isSavingMasterGaji, setIsSavingMasterGaji] = useState(false);
+  const [confirmDeleteMasterBulan, setConfirmDeleteMasterBulan] = useState<string | null>(null);
+  const [karyawanToast, setKaryawanToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
   const [loading, setLoading] = useState(!attendanceData.length && !employeeData.length);
   const [isSyncing, setIsSyncing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -1664,9 +1804,161 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
     return parseSheetDate(raw, targetMonthStr);
   };
 
+  const isEmpStatusInactive = (emp: any): boolean => {
+    if (!emp) return false;
+    return isStatusInactive(emp.status ?? emp.Status ?? emp.status_aktif ?? emp.Status_Aktif);
+  };
+
+  const getEmpTipeGaji = (emp: any): TipeGaji => {
+    if (!emp) return 'Reguler';
+    return normalizeTipeGaji(emp.tipe_gaji ?? emp.Tipe_Gaji ?? emp.sistem_gaji ?? 'Reguler');
+  };
+
+  const getEmpPotonganForMonth = (
+    emp: { email?: string; Email?: string; nama?: string; Nama?: string } | null | undefined,
+    monthStr: string,
+    sheetDetail?: any
+  ) => {
+    const eLow = String(emp?.email || emp?.Email || '').toLowerCase().trim();
+    const nLow = String(emp?.nama || emp?.Nama || '').toLowerCase().trim();
+    const m = String(monthStr || '').slice(0, 7);
+
+    const fromPotonganState = potonganData
+      .filter((r: any) => {
+        const rE = String(r.email || r.Email || '').toLowerCase().trim();
+        const rN = String(r.nama || r.Nama || '').toLowerCase().trim();
+        const sameUser = (eLow && rE && rE === eLow) || (nLow && rN && rN === nLow);
+        if (!sameUser) return false;
+        const rPer = String(r.periode || parseSheetDate(r.tanggal || '')).slice(0, 7);
+        return !m || rPer === m;
+      })
+      .map((r: any) => ({
+        tanggal: parseSheetDate(r.tanggal || '', m) || `${m}-01`,
+        item: String(r.item || r.keterangan || 'Potongan').trim(),
+        nominal: Number(r.nominal || 0) || 0
+      }));
+
+    if (fromPotonganState.length > 0) return fromPotonganState;
+    if (Array.isArray(sheetDetail?.potongan_list) && sheetDetail.potongan_list.length > 0) {
+      return sheetDetail.potongan_list.map((r: any) => ({
+        tanggal: parseSheetDate(r.tanggal || '', m) || `${m}-01`,
+        item: String(r.item || r.keterangan || 'Potongan').trim(),
+        nominal: Number(r.nominal || 0) || 0
+      }));
+    }
+    return [];
+  };
+
+  const getEmpHariMasukManual = (
+    emp: { email?: string; Email?: string; nama?: string; Nama?: string } | null | undefined,
+    monthStr: string,
+    sheetDetail?: any
+  ): number => {
+    const eLow = String(emp?.email || emp?.Email || '').toLowerCase().trim();
+    const nLow = String(emp?.nama || emp?.Nama || '').toLowerCase().trim();
+    const m = String(monthStr || '').slice(0, 7);
+
+    const matched = harianManualData.filter((r: any) => {
+      const rE = String(r.email || r.Email || '').toLowerCase().trim();
+      const rN = String(r.nama || r.Nama || '').toLowerCase().trim();
+      const sameUser = (eLow && rE && rE === eLow) || (nLow && rN && rN === nLow);
+      return sameUser && String(r.periode || '').slice(0, 7) === m;
+    });
+    if (matched.length > 0) {
+      return Math.max(0, Number(matched[matched.length - 1].hari_masuk) || 0);
+    }
+    if (sheetDetail && sheetDetail.hari_masuk_manual !== undefined && sheetDetail.hari_masuk_manual !== null) {
+      return Math.max(0, Number(sheetDetail.hari_masuk_manual) || 0);
+    }
+    return 0;
+  };
+
+  const getEmployeeMasterGajiHistory = (emp: { email?: string; Email?: string; nama?: string; Nama?: string } | null | undefined) => {
+    if (!emp) return [];
+    const eLow = String(emp.email || emp.Email || '').toLowerCase().trim();
+    const nLow = String(emp.nama || emp.Nama || '').toLowerCase().trim();
+
+    const mapByMonth = new Map<
+      string,
+      {
+        bulan_berlaku: string;
+        gaji_pokok: number;
+        uang_makan: number;
+        bonus_disiplin: number;
+        target_omset: number;
+      }
+    >();
+
+    // 1. Dari salaryDetails.salary_history (jika sudah termuat dari endpoint gaji)
+    salaryDetails.forEach((s: any) => {
+      const sE = String(s.email || s.Email || '').toLowerCase().trim();
+      const sN = String(s.nama || s.Nama || '').toLowerCase().trim();
+      const match = (eLow && sE && sE === eLow) || (nLow && sN && sN === nLow);
+      if (!match) return;
+      if (Array.isArray(s.salary_history)) {
+        s.salary_history.forEach((h: any) => {
+          const b = String(h.bulan_berlaku || '').slice(0, 7);
+          if (!/^\d{4}-\d{2}$/.test(b)) return;
+          mapByMonth.set(b, {
+            bulan_berlaku: b,
+            gaji_pokok: Number(h.gaji_pokok) || 0,
+            uang_makan: Number(h.uang_makan) || 0,
+            bonus_disiplin: Number(h.bonus_disiplin) || 0,
+            target_omset: Number(h.target_omset) || 0
+          });
+        });
+      }
+    });
+
+    // 2. Dari masterGajiData (sumber utama + override optimistik terbaru)
+    masterGajiData.forEach((r: any) => {
+      const rE = String(r.email || r.Email || '').toLowerCase().trim();
+      const rN = String(r.nama || r.Nama || '').toLowerCase().trim();
+      const match = (eLow && rE && rE === eLow) || (nLow && rN && rN === nLow);
+      if (!match) return;
+      const b = String(r.bulan_berlaku || r.Bulan_Berlaku || r.periode || '').slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(b)) return;
+      mapByMonth.set(b, {
+        bulan_berlaku: b,
+        gaji_pokok: Number(r.gaji_pokok) || 0,
+        uang_makan: Number(r.uang_makan) || 0,
+        bonus_disiplin: Number(r.bonus_disiplin) || 0,
+        target_omset: Number(r.target_omset) || 0
+      });
+    });
+
+    return Array.from(mapByMonth.values()).sort((a, b) => b.bulan_berlaku.localeCompare(a.bulan_berlaku));
+  };
+
+  const getEffectiveMasterGajiForMonth = (
+    emp: { email?: string; Email?: string; nama?: string; Nama?: string } | null | undefined,
+    targetMonth: string
+  ) => {
+    const hist = getEmployeeMasterGajiHistory(emp);
+    if (!hist.length) return null;
+    const m = String(targetMonth || '').slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(m)) {
+      const matched = hist.find((h) => h.bulan_berlaku <= m);
+      if (matched) return matched;
+    }
+    return null;
+  };
+
   const isEmployeeRegisteredInFilter = (emp: any, filterMonthsSet: Set<string>): boolean => {
     const empNameNorm = (emp?.Nama || emp?.nama || '').toLowerCase().trim();
     const empEmailNorm = (emp?.email || emp?.Email || '').toLowerCase().trim();
+    const inactive = isEmpStatusInactive(emp);
+
+    if (inactive) {
+      const outDateStr = getEmpOutDateStr(emp);
+      const nowYM = new Date().toLocaleDateString('en-CA').slice(0, 7);
+      const outMonth = outDateStr && /^\d{4}-\d{2}-\d{2}$/.test(outDateStr) ? outDateStr.slice(0, 7) : nowYM;
+      // Karyawan Tidak Aktif hanya tampil untuk bulan historis SEBELUM bulan non-aktif (m < outMonth)
+      const hasEligibleHistoricalMonth = Array.from(filterMonthsSet).some((m) => m < outMonth);
+      if (!hasEligibleHistoricalMonth) {
+        return false;
+      }
+    }
 
     // Jika karyawan memiliki data komisi, omset, poin, atau absensi di bulan yang dipilih, wajib tetap ditampilkan
     for (const m of Array.from(filterMonthsSet)) {
@@ -1831,10 +2123,20 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           const normalizedEmp = rawEmployees.map((emp: any) => {
             const rawJoin = getEmpJoinDateRaw(emp);
             const parsedJoin = parseSheetDate(rawJoin);
+            const resolvedStatus = isStatusInactive(emp.status ?? emp.Status ?? emp.status_aktif ?? emp.Status_Aktif)
+              ? 'Tidak Aktif'
+              : 'Aktif';
+            const resolvedTipeGaji = normalizeTipeGaji(emp.tipe_gaji ?? emp.Tipe_Gaji ?? emp.sistem_gaji ?? 'Reguler');
             return {
               ...emp,
               Nama: (emp.Nama || emp.nama || '').trim(),
               Divisi: emp.Divisi || emp.divisi || emp.Jabatan || emp.jabatan || 'Stylist',
+              Jabatan: emp.Jabatan || emp.jabatan || emp.Divisi || emp.divisi || 'Stylist',
+              status: resolvedStatus,
+              Status: resolvedStatus,
+              tipe_gaji: resolvedTipeGaji,
+              Tipe_Gaji: resolvedTipeGaji,
+              id_pegawai: emp.id_pegawai || emp['ID Pegawai'] || emp.id_pos || emp.id || '',
               Cabang: (() => {
                 const rawC = String(emp.Cabang || emp.cabang || '')
                   .replace(/^Flow\s*-\s*/i, '')
@@ -1907,6 +2209,21 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           setHariKhusus(response.hariKhusus || []);
           setHariLibur(response.hariLibur || []);
           setHariIzin(response.hariIzin || []);
+          if (Array.isArray(response.masterGaji)) {
+            setMasterGajiData(response.masterGaji);
+            hrHubMemoryCache.masterGajiData = response.masterGaji;
+            safeSetItem('glow_master_gaji_cache', JSON.stringify(response.masterGaji));
+          }
+          if (Array.isArray(response.potongan)) {
+            setPotonganData(response.potongan);
+            hrHubMemoryCache.potonganData = response.potongan;
+            safeSetItem('glow_potongan_cache', JSON.stringify(response.potongan));
+          }
+          if (Array.isArray(response.harianManual)) {
+            setHarianManualData(response.harianManual);
+            hrHubMemoryCache.harianManualData = response.harianManual;
+            safeSetItem('glow_harian_manual_cache', JSON.stringify(response.harianManual));
+          }
 
           // Simpan di memori aplikasi agar berpindah halaman 0ms tanpa loading
           hrHubMemoryCache.attendanceData = normalizedAtt;
@@ -3196,7 +3513,14 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       }
 
       const matchSearch = !searchTerm || empName.toLowerCase().includes(searchTerm.toLowerCase());
-      const isRegistered = activeTab === 'harian' || isEmployeeRegisteredInFilter(emp, filterMonths);
+      const isNonApp = getEmpTipeGaji(emp) !== 'Reguler';
+      if ((activeTab === 'harian' || activeTab === 'performa') && isNonApp) {
+        return false;
+      }
+      const isRegistered =
+        activeTab === 'harian'
+          ? !isEmpStatusInactive(emp)
+          : isEmployeeRegisteredInFilter(emp, filterMonths);
       return matchDivisi && matchCabang && matchSearch && isRegistered;
     });
 
@@ -3641,8 +3965,14 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           const isStylist = rolesInfo.isStylist;
           const isTherapist = jabatanStr.toLowerCase().includes('therapist');
 
+          const effectiveMasterGaji = getEffectiveMasterGajiForMonth(empSource || { nama: emp.nama, email: empEmail }, currentMonthStr);
           const sheetTargetOmset = getSheetVal(sheetDetail, ['target_omset', 'Target_Omset', 'Target Omset', 'target omset']);
-          const targetOmsetMaster = sheetTargetOmset !== undefined ? Number(sheetTargetOmset) : 0;
+          const targetOmsetMaster =
+            effectiveMasterGaji !== null
+              ? Number(effectiveMasterGaji.target_omset || 0)
+              : sheetTargetOmset !== undefined
+              ? Number(sheetTargetOmset)
+              : 0;
 
           let targetLayananVal = 0;
           let hasReachedTarget = false;
@@ -3679,7 +4009,20 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           const final_komisi_tambahan = sheetDetail?.komisi_tambahan !== undefined ? Number(sheetDetail.komisi_tambahan) : computed_komisi_tambahan;
 
           const sheetGajiPokok = getSheetVal(sheetDetail, ['gaji_pokok', 'Gaji Pokok', 'Gaji']);
-          const final_gaji_pokok = sheetGajiPokok !== undefined ? Number(sheetGajiPokok) : emp.gaji_akhir;
+          const final_gaji_pokok =
+            effectiveMasterGaji !== null
+              ? Number(effectiveMasterGaji.gaji_pokok || 0)
+              : sheetGajiPokok !== undefined
+              ? Number(sheetGajiPokok)
+              : emp.gaji_akhir;
+
+          const empTipeGaji = getEmpTipeGaji(empSource || sheetDetail);
+          const isNonAppEmp = empTipeGaji !== 'Reguler';
+          const monthPotonganList = getEmpPotonganForMonth(empSource || { nama: emp.nama, email: empEmail }, currentMonthStr, sheetDetail);
+          const final_potongan = monthPotonganList.reduce((acc: number, it: any) => acc + (Number(it.nominal) || 0), 0);
+          const monthHariMasukManual = empTipeGaji === 'Harian'
+            ? getEmpHariMasukManual(empSource || { nama: emp.nama, email: empEmail }, currentMonthStr, sheetDetail)
+            : 0;
 
           const sheetKasbon = getSheetVal(sheetDetail, ['total_kasbon', 'kasbon', 'Kasbon', 'Potongan Kasbon']);
           const final_kasbon = sheetKasbon !== undefined ? Number(sheetKasbon) : emp.kasbon;
@@ -3687,26 +4030,45 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           const fallback_hari_kerja = getStandardWorkDays(daysInMonth, isPKL, currentMonthStr);
           const computed_hari_kerja = (sheetDetail?.hari_kerja !== undefined && sheetDetail?.hari_kerja !== null && sheetDetail?.hari_kerja !== '') ? Number(sheetDetail.hari_kerja) : fallback_hari_kerja;
 
-          const cal_gaji_harian_precise = final_gaji_pokok / computed_hari_kerja;
-          const cal_hadir_over = stats.hadir || 0;
-          const cal_disiplin_over = stats.disiplin || 0;
-          const cal_telat_over = stats.telat || 0;
-          const cal_hariLibur_over = stats.hariLiburCount || 0;
-          const cal_uang_makan_val = (sheetDetail?.uang_makan !== undefined && sheetDetail?.uang_makan !== null && sheetDetail?.uang_makan !== '') ? Number(sheetDetail.uang_makan) : 20000;
-          const cal_bonus_disiplin_val = (sheetDetail?.bonus_disiplin !== undefined && sheetDetail?.bonus_disiplin !== null && sheetDetail?.bonus_disiplin !== '') ? Number(sheetDetail.bonus_disiplin) : 5000;
+          const cal_gaji_harian_precise = empTipeGaji === 'Harian' ? final_gaji_pokok : (final_gaji_pokok / computed_hari_kerja);
+          const cal_hadir_over = empTipeGaji === 'Harian' ? monthHariMasukManual : (stats.hadir || 0);
+          const cal_disiplin_over = isNonAppEmp ? 0 : (stats.disiplin || 0);
+          const cal_telat_over = isNonAppEmp ? 0 : (stats.telat || 0);
+          const cal_hariLibur_over = isNonAppEmp ? 0 : (stats.hariLiburCount || 0);
+          const cal_uang_makan_val =
+            effectiveMasterGaji !== null
+              ? Number(effectiveMasterGaji.uang_makan || 0)
+              : (sheetDetail?.uang_makan !== undefined && sheetDetail?.uang_makan !== null && sheetDetail?.uang_makan !== '')
+              ? Number(sheetDetail.uang_makan)
+              : (isNonAppEmp ? 0 : 20000);
+          const cal_bonus_disiplin_val = isNonAppEmp
+            ? 0
+            : effectiveMasterGaji !== null
+            ? Number(effectiveMasterGaji.bonus_disiplin || 0)
+            : (sheetDetail?.bonus_disiplin !== undefined && sheetDetail?.bonus_disiplin !== null && sheetDetail?.bonus_disiplin !== '')
+            ? Number(sheetDetail.bonus_disiplin)
+            : 5000;
 
-          const cal_partial_weekday_over = stats.partialReguler || 0;
-          const cal_partial_weekend_over = stats.partialKrusial || 0;
+          const cal_partial_weekday_over = isNonAppEmp ? 0 : (stats.partialReguler || 0);
+          const cal_partial_weekend_over = isNonAppEmp ? 0 : (stats.partialKrusial || 0);
           const total_partial_days = cal_partial_weekday_over + cal_partial_weekend_over;
 
           const cal_pendapatanKehadiran_precise = cal_hadir_over === computed_hari_kerja ? final_gaji_pokok : (cal_hadir_over * cal_gaji_harian_precise);
           const cal_pendapatanDisiplin_precise = cal_disiplin_over * cal_bonus_disiplin_val;
           const cal_pendapatanUangMakan_precise = Math.max(0, cal_hadir_over - cal_telat_over - cal_hariLibur_over - total_partial_days) * cal_uang_makan_val;
-          const cal_potonganWeekend_precise = (stats.liburWeekend || 0) * cal_gaji_harian_precise;
-          const cal_potongan12Weekday_precise = (stats.partialWeekday || 0) * (cal_gaji_harian_precise / 2);
-          const cal_potongan12Weekend_precise = (stats.partialKrusial || 0) * cal_gaji_harian_precise;
+          const cal_potonganWeekend_precise = isNonAppEmp ? 0 : ((stats.liburWeekend || 0) * cal_gaji_harian_precise);
+          const cal_potongan12Weekday_precise = isNonAppEmp ? 0 : ((stats.partialWeekday || 0) * (cal_gaji_harian_precise / 2));
+          const cal_potongan12Weekend_precise = isNonAppEmp ? 0 : ((stats.partialKrusial || 0) * cal_gaji_harian_precise);
+          const effective_final_bonus = isNonAppEmp ? 0 : final_bonus;
 
-          const cal_gaji_aktual_precise = (cal_pendapatanKehadiran_precise + cal_pendapatanDisiplin_precise + cal_pendapatanUangMakan_precise + final_komisi + final_point_rp + final_bonus) - (cal_potonganWeekend_precise + cal_potongan12Weekday_precise + cal_potongan12Weekend_precise);
+          let cal_gaji_aktual_precise = 0;
+          if (empTipeGaji === 'Flat') {
+            cal_gaji_aktual_precise = (final_gaji_pokok + final_komisi + final_point_rp) - final_potongan;
+          } else if (empTipeGaji === 'Harian') {
+            cal_gaji_aktual_precise = (monthHariMasukManual * (final_gaji_pokok + cal_uang_makan_val) + final_komisi + final_point_rp) - final_potongan;
+          } else {
+            cal_gaji_aktual_precise = (cal_pendapatanKehadiran_precise + cal_pendapatanDisiplin_precise + cal_pendapatanUangMakan_precise + final_komisi + final_point_rp + effective_final_bonus) - (cal_potonganWeekend_precise + cal_potongan12Weekday_precise + cal_potongan12Weekend_precise + final_potongan);
+          }
           const cal_gaji_aktual = Math.round(cal_gaji_aktual_precise);
 
           const final_gaji_aktual = cal_gaji_aktual;
@@ -3927,9 +4289,15 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           return {
             month: currentMonthStr,
             sheetDetail,
+            tipe_gaji: empTipeGaji,
+            hari_masuk_manual: monthHariMasukManual,
+            potongan_list: monthPotonganList,
+            final_potongan,
+            cal_uang_makan_val,
+            cal_bonus_disiplin_val,
             totalTransferred,
             final_gaji_pokok,
-            final_bonus_absen: final_bonus,
+            final_bonus_absen: effective_final_bonus,
             final_points: final_points,
             final_point_rp: final_point_rp,
             final_komisi: final_komisi,
@@ -4062,9 +4430,13 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
         const firstM = monthSummaries[0];
         const detail = firstM?.sheetDetail || {};
-        let displayHadir = firstM?.stats?.hadir || 0;
-        let displayDisiplin = firstM?.stats?.disiplin || 0;
-        let displayTelat = firstM?.stats?.telat || 0;
+        const resolvedEmpTipeGaji: TipeGaji = firstM?.tipe_gaji || getEmpTipeGaji(empSource);
+        const total_potongan = monthSummaries.reduce((sum, m) => sum + (m.final_potongan || 0), 0);
+        const combined_potongan_list = monthSummaries.flatMap((m) => m.potongan_list || []);
+        const total_hari_masuk_manual = monthSummaries.reduce((sum, m) => sum + (m.hari_masuk_manual || 0), 0);
+        let displayHadir = resolvedEmpTipeGaji === 'Harian' ? total_hari_masuk_manual : (firstM?.stats?.hadir || 0);
+        let displayDisiplin = resolvedEmpTipeGaji === 'Reguler' ? (firstM?.stats?.disiplin || 0) : 0;
+        let displayTelat = resolvedEmpTipeGaji === 'Reguler' ? (firstM?.stats?.telat || 0) : 0;
 
         // Daftar cabang tempat karyawan aktif di periode ini (untuk label badge)
         const activeBranchesForEmp = klutoBranchDirectory.allBranches.filter((b) => {
@@ -4157,6 +4529,10 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           cabang: displayCabangLabel,
           primaryCabang: emp.cabang,
           branchBreakdown: combinedBranchBreakdown,
+          tipe_gaji: resolvedEmpTipeGaji,
+          hari_masuk_manual: total_hari_masuk_manual,
+          total_potongan: total_potongan,
+          potongan_list: combined_potongan_list,
           gaji_pokok: total_gaji_pokok,
           bonus_absen: total_bonus_absen,
           total_point: total_points,
@@ -4172,16 +4548,18 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
           
           // Additional detailed info for modal & Omset Comparison
           hadir: displayHadir,
-          gaji_harian: getValSafe(detail.gaji_harian, Math.round((firstM?.final_gaji_pokok || 1500000) / (firstM?.hari_kerja || 28))),
+          gaji_harian: resolvedEmpTipeGaji === 'Harian'
+            ? Math.round(firstM?.final_gaji_pokok || 0)
+            : getValSafe(detail.gaji_harian, Math.round((firstM?.final_gaji_pokok || 1500000) / (firstM?.hari_kerja || 28))),
           gaji_harian_precise: firstM?.gaji_harian_precise || getValSafe(detail.gaji_harian, (firstM?.final_gaji_pokok || 1500000) / (firstM?.hari_kerja || 28)),
-          bonus_disiplin: getValSafe(detail.bonus_disiplin, 5000),
-          uang_makan: getValSafe(detail.uang_makan, 20000),
+          bonus_disiplin: firstM?.cal_bonus_disiplin_val ?? getValSafe(detail.bonus_disiplin, resolvedEmpTipeGaji === 'Reguler' ? 5000 : 0),
+          uang_makan: firstM?.cal_uang_makan_val ?? getValSafe(detail.uang_makan, resolvedEmpTipeGaji === 'Reguler' ? 20000 : 0),
           disiplin: displayDisiplin,
           telat: displayTelat,
-          libur_krusial: firstM?.stats?.liburWeekend || 0,
-          setengah_hari_weekday: firstM?.stats?.partialReguler || 0,
-          setengah_hari_weekend: firstM?.stats?.partialKrusial || 0,
-          hariLibur: firstM?.hariLiburCount || 0,
+          libur_krusial: resolvedEmpTipeGaji === 'Reguler' ? (firstM?.stats?.liburWeekend || 0) : 0,
+          setengah_hari_weekday: resolvedEmpTipeGaji === 'Reguler' ? (firstM?.stats?.partialReguler || 0) : 0,
+          setengah_hari_weekend: resolvedEmpTipeGaji === 'Reguler' ? (firstM?.stats?.partialKrusial || 0) : 0,
+          hariLibur: resolvedEmpTipeGaji === 'Reguler' ? (firstM?.hariLiburCount || 0) : 0,
           hariIzinCount: firstM?.stats?.hariIzinCount || 0,
           komisi_list: detail.komisi_list || [],
           komisi_tambahan_list: firstM?.komisi_tambahan_list || detail.komisi_tambahan_list || [],
@@ -4225,7 +4603,629 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       });
 
     return data;
-  }, [attendanceData, employeeData, selectedDivisions, selectedBranches, filterMonths, reportSort, gajiSort, salaryDetails, searchTerm, transfers, activeTab, klutoBranchDirectory]);
+  }, [attendanceData, employeeData, masterGajiData, potonganData, harianManualData, selectedDivisions, selectedBranches, filterMonths, reportSort, gajiSort, salaryDetails, searchTerm, transfers, activeTab, klutoBranchDirectory]);
+
+  const showKaryawanToast = (type: 'success' | 'error', text: string) => {
+    setKaryawanToast({ type, text });
+    setTimeout(() => setKaryawanToast((prev) => (prev?.text === text ? null : prev)), 4000);
+  };
+
+  const formatRupiahInput = (val: string | number) => {
+    const digits = String(val ?? '').replace(/[^\d]/g, '');
+    if (!digits) return '';
+    return Number(digits).toLocaleString('id-ID');
+  };
+
+  const parseRupiahInput = (val: string | number) => {
+    const digits = String(val ?? '').replace(/[^\d]/g, '');
+    return digits ? Number(digits) : 0;
+  };
+
+  const openEditEmployeeModal = (emp: any) => {
+    const isInactive = isEmpStatusInactive(emp);
+    const outDate = getEmpOutDateStr(emp) || '';
+    const resolvedCabang = emp.Cabang || emp.cabang || klutoBranchDirectory.resolveEmpBranch(emp) || 'Pagebangan';
+    setEditingEmployee({
+      nama: emp.Nama || emp.nama || '',
+      email: emp.email || emp.Email || '',
+      status: isInactive ? 'Tidak Aktif' : 'Aktif',
+      keluar_tgl: outDate,
+      jabatan: emp.Jabatan || emp.jabatan || emp.Divisi || '',
+      jam_khusus: emp.JamKhusus || emp.jam_khusus || emp.Jam_Khusus || '',
+      id_pegawai: String(emp.id_pegawai || emp['ID Pegawai'] || emp.id_pos || ''),
+      tipe_gaji: getEmpTipeGaji(emp),
+      cabang: resolvedCabang
+    });
+  };
+
+  const handleSaveEmployee = async () => {
+    if (!editingEmployee) return;
+    setIsSavingEmployee(true);
+    try {
+      const todayISO = new Date().toLocaleDateString('en-CA');
+      const finalKeluarTgl =
+        editingEmployee.status === 'Tidak Aktif'
+          ? (editingEmployee.keluar_tgl || todayISO)
+          : '';
+
+      const payload = {
+        email: editingEmployee.email,
+        nama: editingEmployee.nama,
+        status: editingEmployee.status,
+        keluar_tgl: finalKeluarTgl,
+        jabatan: editingEmployee.jabatan.trim(),
+        jam_khusus: editingEmployee.jam_khusus.trim(),
+        id_pegawai: editingEmployee.id_pegawai.trim(),
+        tipe_gaji: editingEmployee.tipe_gaji,
+        cabang: editingEmployee.cabang.trim()
+      };
+
+      const res = await api.updateEmployee(payload);
+      if (res && res.status === 'error') {
+        showKaryawanToast('error', res.message || 'Gagal memperbarui data karyawan.');
+        return;
+      }
+
+      // Optimistic update employeeData & caches
+      const eLow = payload.email.toLowerCase().trim();
+      const nLow = payload.nama.toLowerCase().trim();
+      const updatedEmployees = employeeData.map((emp) => {
+        const empE = String(emp.email || emp.Email || '').toLowerCase().trim();
+        const empN = String(emp.Nama || emp.nama || '').toLowerCase().trim();
+        const match = (eLow && empE && empE === eLow) || (nLow && empN && empN === nLow);
+        if (!match) return emp;
+        return {
+          ...emp,
+          status: payload.status,
+          Status: payload.status,
+          keluar_tgl: finalKeluarTgl,
+          Keluar_Tgl: finalKeluarTgl,
+          OutDateRaw: finalKeluarTgl,
+          OutDate: finalKeluarTgl,
+          jabatan: payload.jabatan || emp.jabatan,
+          Jabatan: payload.jabatan || emp.Jabatan,
+          Divisi: payload.jabatan || emp.Divisi,
+          jam_khusus: payload.jam_khusus,
+          Jam_Khusus: payload.jam_khusus,
+          JamKhusus: payload.jam_khusus,
+          id_pegawai: payload.id_pegawai,
+          tipe_gaji: payload.tipe_gaji,
+          Tipe_Gaji: payload.tipe_gaji,
+          cabang: payload.cabang || emp.cabang,
+          Cabang: payload.cabang || emp.Cabang
+        };
+      });
+      setEmployeeData(updatedEmployees);
+      hrHubMemoryCache.employeeData = updatedEmployees;
+      safeSetItem('glow_employee_cache', JSON.stringify(updatedEmployees));
+
+      setEditingEmployee(null);
+      showKaryawanToast(
+        'success',
+        payload.status === 'Tidak Aktif'
+          ? `${payload.nama} dinonaktifkan & tidak tampil di daftar gaji.`
+          : `Data ${payload.nama} berhasil diperbarui.`
+      );
+    } catch (err: any) {
+      showKaryawanToast('error', err?.message || 'Gagal menyimpan perubahan.');
+    } finally {
+      setIsSavingEmployee(false);
+    }
+  };
+
+  const openSalaryMasterModal = (emp: any) => {
+    const nama = emp.Nama || emp.nama || '';
+    const email = emp.email || emp.Email || '';
+    const idPeg = String(emp.id_pegawai || emp['ID Pegawai'] || emp.id_pos || '');
+    const jabatan = emp.Jabatan || emp.jabatan || emp.Divisi || '';
+    const tipeGaji = getEmpTipeGaji(emp);
+    const isNonApp = tipeGaji !== 'Reguler';
+    const nowYM = new Date().toLocaleDateString('en-CA').slice(0, 7);
+    const hist = getEmployeeMasterGajiHistory({ nama, email });
+    const latest = hist[0] || null;
+    const salFallback = salaryDetails.find((s: any) => {
+      const sE = String(s.email || s.Email || '').toLowerCase().trim();
+      const sN = String(s.nama || s.Nama || '').toLowerCase().trim();
+      return (email && sE === email.toLowerCase().trim()) || (nama && sN === nama.toLowerCase().trim());
+    });
+
+    const initGP = latest ? latest.gaji_pokok : Number(salFallback?.gaji_pokok ?? emp.gaji_akhir ?? 0);
+    const initUM = latest ? latest.uang_makan : Number(salFallback?.uang_makan ?? (isNonApp ? 0 : 20000));
+    const initBD = latest ? latest.bonus_disiplin : Number(salFallback?.bonus_disiplin ?? (isNonApp ? 0 : 5000));
+    const initTO = latest ? latest.target_omset : Number(salFallback?.target_omset ?? 0);
+
+    setConfirmDeleteMasterBulan(null);
+    setEditingSalaryTarget({ nama, email, id_pegawai: idPeg, jabatan, tipe_gaji: tipeGaji });
+    setSalaryForm({
+      bulan_berlaku: nowYM,
+      old_bulan_berlaku: '',
+      gaji_pokok: formatRupiahInput(initGP),
+      uang_makan: formatRupiahInput(initUM),
+      bonus_disiplin: formatRupiahInput(initBD),
+      target_omset: formatRupiahInput(initTO),
+      isEditingExisting: Boolean(latest && latest.bulan_berlaku === nowYM)
+    });
+  };
+
+  const handleSaveMasterGaji = async () => {
+    if (!editingSalaryTarget) return;
+    const targetMonth = String(salaryForm.bulan_berlaku || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(targetMonth)) {
+      showKaryawanToast('error', 'Pilih bulan berlaku gaji yang valid (YYYY-MM).');
+      return;
+    }
+
+    setIsSavingMasterGaji(true);
+    try {
+      const payload = {
+        email: editingSalaryTarget.email,
+        nama: editingSalaryTarget.nama,
+        id_pegawai: editingSalaryTarget.id_pegawai,
+        bulan_berlaku: targetMonth,
+        old_bulan_berlaku: salaryForm.isEditingExisting ? (salaryForm.old_bulan_berlaku || targetMonth) : targetMonth,
+        gaji_pokok: parseRupiahInput(salaryForm.gaji_pokok),
+        uang_makan: parseRupiahInput(salaryForm.uang_makan),
+        bonus_disiplin: parseRupiahInput(salaryForm.bonus_disiplin),
+        target_omset: parseRupiahInput(salaryForm.target_omset)
+      };
+
+      const res = await api.upsertMasterGaji(payload);
+      if (res && res.status === 'error') {
+        showKaryawanToast('error', res.message || 'Gagal menyimpan pengaturan gaji.');
+        return;
+      }
+
+      const eLow = payload.email.toLowerCase().trim();
+      const nLow = payload.nama.toLowerCase().trim();
+      const nextMaster = masterGajiData.filter((r) => {
+        const rE = String(r.email || r.Email || '').toLowerCase().trim();
+        const rN = String(r.nama || r.Nama || '').toLowerCase().trim();
+        const sameUser = (eLow && rE && rE === eLow) || (nLow && rN && rN === nLow);
+        const rB = String(r.bulan_berlaku || r.Bulan_Berlaku || r.periode || '').slice(0, 7);
+        if (sameUser && (rB === targetMonth || (salaryForm.isEditingExisting && salaryForm.old_bulan_berlaku && rB === salaryForm.old_bulan_berlaku))) {
+          return false;
+        }
+        return true;
+      });
+      nextMaster.push({
+        email: eLow,
+        nama: payload.nama,
+        id_pegawai: payload.id_pegawai,
+        bulan_berlaku: targetMonth,
+        gaji_pokok: payload.gaji_pokok,
+        uang_makan: payload.uang_makan,
+        bonus_disiplin: payload.bonus_disiplin,
+        target_omset: payload.target_omset
+      });
+
+      setMasterGajiData(nextMaster);
+      hrHubMemoryCache.masterGajiData = nextMaster;
+      safeSetItem('glow_master_gaji_cache', JSON.stringify(nextMaster));
+
+      // Sinkronkan juga cache salaryDetails untuk bulan >= bulan_berlaku
+      const updateSalaryRecord = (s: any) => {
+        const sE = String(s.email || s.Email || '').toLowerCase().trim();
+        const sN = String(s.nama || s.Nama || '').toLowerCase().trim();
+        const sameUser = (eLow && sE && sE === eLow) || (nLow && sN && sN === nLow);
+        if (!sameUser) return s;
+        const m = String(s.sourceMonth || s.periode || '').slice(0, 7);
+        if (!m || m < targetMonth) return s;
+        return {
+          ...s,
+          gaji_pokok: payload.gaji_pokok,
+          uang_makan: payload.uang_makan,
+          bonus_disiplin: payload.bonus_disiplin,
+          target_omset: payload.target_omset,
+          effective_salary_since: targetMonth
+        };
+      };
+
+      setSalaryDetails((prev) => {
+        const next = prev.map(updateSalaryRecord);
+        hrHubMemoryCache.salaryDetails = next;
+        safeSetItem('glow_salary_details_cache', JSON.stringify(next));
+        return next;
+      });
+      Object.keys(salaryMonthCacheRef.current || {}).forEach((k) => {
+        if (Array.isArray(salaryMonthCacheRef.current[k])) {
+          salaryMonthCacheRef.current[k] = salaryMonthCacheRef.current[k].map(updateSalaryRecord);
+        }
+      });
+
+      setSalaryForm((prev) => ({ ...prev, old_bulan_berlaku: targetMonth, isEditingExisting: true }));
+      showKaryawanToast(
+        'success',
+        `Gaji ${payload.nama} berlaku mulai ${getMonthLabel(targetMonth)} berhasil disimpan.`
+      );
+    } catch (err: any) {
+      showKaryawanToast('error', err?.message || 'Gagal menyimpan pengaturan gaji.');
+    } finally {
+      setIsSavingMasterGaji(false);
+    }
+  };
+
+  const handleDeleteMasterGaji = async (bulanBerlaku: string) => {
+    if (!editingSalaryTarget) return;
+    setIsSavingMasterGaji(true);
+    try {
+      const res = await api.deleteMasterGaji({
+        email: editingSalaryTarget.email,
+        nama: editingSalaryTarget.nama,
+        bulan_berlaku: bulanBerlaku
+      });
+      if (res && res.status === 'error') {
+        showKaryawanToast('error', res.message || 'Gagal menghapus riwayat gaji.');
+        return;
+      }
+      const eLow = editingSalaryTarget.email.toLowerCase().trim();
+      const nLow = editingSalaryTarget.nama.toLowerCase().trim();
+      const nextMaster = masterGajiData.filter((r) => {
+        const rE = String(r.email || r.Email || '').toLowerCase().trim();
+        const rN = String(r.nama || r.Nama || '').toLowerCase().trim();
+        const sameUser = (eLow && rE && rE === eLow) || (nLow && rN && rN === nLow);
+        const rB = String(r.bulan_berlaku || r.Bulan_Berlaku || r.periode || '').slice(0, 7);
+        return !(sameUser && rB === bulanBerlaku);
+      });
+      setMasterGajiData(nextMaster);
+      hrHubMemoryCache.masterGajiData = nextMaster;
+      safeSetItem('glow_master_gaji_cache', JSON.stringify(nextMaster));
+      setConfirmDeleteMasterBulan(null);
+      showKaryawanToast('success', `Aturan gaji mulai ${getMonthLabel(bulanBerlaku)} berhasil dihapus.`);
+    } catch (err: any) {
+      showKaryawanToast('error', err?.message || 'Gagal menghapus riwayat gaji.');
+    } finally {
+      setIsSavingMasterGaji(false);
+    }
+  };
+
+  // Sinkronkan draft input hari masuk harian saat modal rincian gaji dibuka / berpindah karyawan
+  useEffect(() => {
+    if (!selectedSalaryStat) return;
+    setHarianManualDraft(String(selectedSalaryStat.hari_masuk_manual ?? selectedSalaryStat.hadir ?? 0));
+  }, [selectedSalaryStat?.nama, selectedSalaryStat?.email, selectedSalaryStat?.month, selectedSalaryStat?.periode]);
+
+  // Sinkronkan angka live di modal rincian gaji jika potongan / hari masuk / master gaji berubah
+  useEffect(() => {
+    if (!selectedSalaryStat) return;
+    const selEmail = String(selectedSalaryStat.email || '').toLowerCase().trim();
+    const selNama = String(selectedSalaryStat.nama || '').toLowerCase().trim();
+    const updated = dashboardData.gajiStats.find((g: any) => {
+      const gE = String(g.email || '').toLowerCase().trim();
+      const gN = String(g.nama || '').toLowerCase().trim();
+      return (selEmail && gE && gE === selEmail) || (selNama && gN && gN === selNama);
+    });
+    if (!updated) return;
+    const sameCore =
+      updated.gaji_aktual === selectedSalaryStat.gaji_aktual &&
+      updated.sisa_gaji === selectedSalaryStat.sisa_gaji &&
+      updated.total_potongan === selectedSalaryStat.total_potongan &&
+      updated.hari_masuk_manual === selectedSalaryStat.hari_masuk_manual &&
+      updated.total_kasbon === selectedSalaryStat.total_kasbon &&
+      updated.gaji_pokok === selectedSalaryStat.gaji_pokok &&
+      updated.tipe_gaji === selectedSalaryStat.tipe_gaji &&
+      (updated.potongan_list?.length || 0) === (selectedSalaryStat.potongan_list?.length || 0);
+    if (sameCore) return;
+    setSelectedSalaryStat((prev: any) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        ...updated,
+        _hasFullDetails: prev._hasFullDetails || updated._hasFullDetails,
+        kasbon_list: (updated.kasbon_list && updated.kasbon_list.length > 0) ? updated.kasbon_list : prev.kasbon_list,
+        import_komisi: (updated.import_komisi && updated.import_komisi.length > 0) ? updated.import_komisi : prev.import_komisi,
+        transaksi_prod: (updated.transaksi_prod && updated.transaksi_prod.length > 0) ? updated.transaksi_prod : prev.transaksi_prod,
+        point_produk: (updated.point_produk && updated.point_produk.length > 0) ? updated.point_produk : prev.point_produk
+      };
+    });
+  }, [dashboardData.gajiStats]);
+
+  const handleAddEmployee = async () => {
+    const nama = addEmployeeForm.nama.trim();
+    if (!nama) {
+      showKaryawanToast('error', 'Nama karyawan wajib diisi.');
+      return;
+    }
+    const tipeGaji = addEmployeeForm.tipe_gaji;
+    if (tipeGaji === 'Reguler' && !addEmployeeForm.email.trim()) {
+      showKaryawanToast('error', 'Email wajib diisi untuk karyawan Reguler (absen di aplikasi).');
+      return;
+    }
+    const gajiPokok = parseRupiahInput(addEmployeeForm.gaji_pokok);
+    const uangMakan = parseRupiahInput(addEmployeeForm.uang_makan);
+    const bulanBerlaku = (addEmployeeForm.bulan_berlaku || new Date().toLocaleDateString('en-CA').slice(0, 7)).slice(0, 7);
+
+    setIsAddingEmployee(true);
+    try {
+      const payload = {
+        nama,
+        jabatan: addEmployeeForm.jabatan.trim() || (tipeGaji === 'Harian' ? 'Harian' : tipeGaji === 'Flat' ? 'Staff Non-App' : 'Staff'),
+        cabang: addEmployeeForm.cabang.trim() || 'Pagebangan',
+        tipe_gaji: tipeGaji,
+        email: addEmployeeForm.email.trim().toLowerCase(),
+        password: addEmployeeForm.password.trim(),
+        bulan_berlaku: bulanBerlaku,
+        gaji_pokok: gajiPokok,
+        uang_makan: tipeGaji === 'Reguler' ? (uangMakan || 20000) : uangMakan,
+        bonus_disiplin: tipeGaji === 'Reguler' ? 5000 : 0,
+        target_omset: 0
+      };
+
+      const res = await api.addEmployee(payload);
+      if (res && res.status === 'error') {
+        showKaryawanToast('error', res.message || 'Gagal menambah karyawan.');
+        return;
+      }
+
+      const returnedEmp = res?.employee || {};
+      const finalEmail = String(returnedEmp.email || payload.email || '').toLowerCase().trim();
+      const newEmpRecord: any = {
+        Nama: payload.nama,
+        nama: payload.nama,
+        email: finalEmail,
+        Email: finalEmail,
+        Jabatan: payload.jabatan,
+        jabatan: payload.jabatan,
+        Divisi: payload.jabatan,
+        Cabang: payload.cabang,
+        cabang: payload.cabang,
+        Status: 'Aktif',
+        status: 'Aktif',
+        Tipe_Gaji: payload.tipe_gaji,
+        tipe_gaji: payload.tipe_gaji,
+        Masuk_Tgl: new Date().toLocaleDateString('en-CA'),
+        Keluar_Tgl: '',
+        keluar_tgl: '',
+        gaji_akhir: payload.gaji_pokok
+      };
+
+      const nextEmployees = [...employeeData, newEmpRecord];
+      setEmployeeData(nextEmployees);
+      hrHubMemoryCache.employeeData = nextEmployees;
+      safeSetItem('glow_employee_cache', JSON.stringify(nextEmployees));
+
+      if (payload.gaji_pokok > 0 || payload.uang_makan > 0) {
+        const nextMaster = [
+          ...masterGajiData,
+          {
+            email: finalEmail,
+            nama: payload.nama,
+            id_pegawai: '',
+            bulan_berlaku: payload.bulan_berlaku,
+            gaji_pokok: payload.gaji_pokok,
+            uang_makan: payload.uang_makan,
+            bonus_disiplin: payload.bonus_disiplin,
+            target_omset: 0
+          }
+        ];
+        setMasterGajiData(nextMaster);
+        hrHubMemoryCache.masterGajiData = nextMaster;
+        safeSetItem('glow_master_gaji_cache', JSON.stringify(nextMaster));
+      }
+
+      setShowAddEmployeeModal(false);
+      setAddEmployeeForm({
+        nama: '',
+        jabatan: 'Cuci / OB',
+        cabang: availableCabang[0] || 'Pagebangan',
+        tipe_gaji: 'Flat',
+        bulan_berlaku: new Date().toLocaleDateString('en-CA').slice(0, 7),
+        gaji_pokok: '',
+        uang_makan: '',
+        email: '',
+        password: ''
+      });
+      showKaryawanToast(
+        'success',
+        `${payload.nama} (${payload.tipe_gaji === 'Flat' ? 'Bulanan Flat' : payload.tipe_gaji === 'Harian' ? 'Harian' : 'Reguler'}) berhasil ditambahkan.`
+      );
+    } catch (err: any) {
+      showKaryawanToast('error', err?.message || 'Gagal menambah karyawan.');
+    } finally {
+      setIsAddingEmployee(false);
+    }
+  };
+
+  const handleSaveHarianManual = async (empStat: any, daysInput?: number) => {
+    const activePeriod =
+      empStat?.month ||
+      empStat?.periode ||
+      empStat?.sourceMonth ||
+      Array.from(filterMonths)[0] ||
+      new Date().toISOString().slice(0, 7);
+    const parsedDays =
+      typeof daysInput === 'number'
+        ? Math.max(0, Math.min(31, Number(daysInput)))
+        : Math.max(0, Math.min(31, Number(String(harianManualDraft || '0').replace(',', '.')) || 0));
+
+    setIsSavingHarianManual(true);
+    try {
+      const payload = {
+        email: String(empStat?.email || '').toLowerCase().trim(),
+        nama: String(empStat?.nama || '').trim(),
+        periode: String(activePeriod).slice(0, 7),
+        hari_masuk: parsedDays
+      };
+      const res = await api.upsertHarianManual(payload);
+      if (res && res.status === 'error') {
+        showKaryawanToast('error', res.message || 'Gagal menyimpan jumlah hari masuk.');
+        return;
+      }
+
+      const eLow = payload.email;
+      const nLow = payload.nama.toLowerCase().trim();
+      const nextList = harianManualData.filter((r) => {
+        const rE = String(r.email || r.Email || '').toLowerCase().trim();
+        const rN = String(r.nama || r.Nama || '').toLowerCase().trim();
+        const rP = String(r.periode || r.Periode || '').slice(0, 7);
+        const sameUser = (eLow && rE && rE === eLow) || (nLow && rN && rN === nLow);
+        return !(sameUser && rP === payload.periode);
+      });
+      nextList.push({
+        email: payload.email,
+        nama: payload.nama,
+        periode: payload.periode,
+        hari_masuk: payload.hari_masuk
+      });
+
+      setHarianManualData(nextList);
+      hrHubMemoryCache.harianManualData = nextList;
+      safeSetItem('glow_harian_manual_cache', JSON.stringify(nextList));
+      setHarianManualDraft(String(parsedDays));
+      showKaryawanToast('success', `Hari masuk ${payload.nama} (${getMonthLabel(payload.periode)}) disimpan: ${parsedDays} hari.`);
+    } catch (err: any) {
+      showKaryawanToast('error', err?.message || 'Gagal menyimpan hari masuk.');
+    } finally {
+      setIsSavingHarianManual(false);
+    }
+  };
+
+  const handlePotonganSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const { data, isEdit } = potonganDialog;
+    const nominalNum = parseRupiahInput(data.nominal);
+    if (!data.nama || nominalNum <= 0) {
+      showKaryawanToast('error', 'Nominal potongan harus lebih dari Rp 0.');
+      return;
+    }
+
+    setIsSubmittingPotongan(true);
+    try {
+      const payload = {
+        email: String(data.email || '').toLowerCase().trim(),
+        nama: String(data.nama || '').trim(),
+        tanggal: data.tanggal || new Date().toISOString().slice(0, 10),
+        item: data.item.trim() || 'Potongan',
+        nominal: nominalNum,
+        isEdit,
+        oldData: isEdit ? data.oldData : undefined
+      };
+      const res = await api.submitPotongan(payload);
+      if (res && res.status === 'error') {
+        showKaryawanToast('error', res.message || 'Gagal menyimpan potongan.');
+        return;
+      }
+
+      const eLow = payload.email;
+      const nLow = payload.nama.toLowerCase().trim();
+      let nextList = [...potonganData];
+      if (isEdit && data.oldData) {
+        let removed = false;
+        nextList = nextList.filter((p) => {
+          if (removed) return true;
+          const pE = String(p.email || p.Email || '').toLowerCase().trim();
+          const pN = String(p.nama || p.Nama || '').toLowerCase().trim();
+          const sameUser = (eLow && pE && pE === eLow) || (nLow && pN && pN === nLow);
+          const pDate = parseSheetDate(p.tanggal || p.Tanggal);
+          const pItem = String(p.item || p.keterangan || 'Potongan').trim();
+          const pNom = Number(p.nominal || p.Nominal || 0);
+          if (sameUser && pDate === data.oldData!.tanggal && pItem === data.oldData!.item && pNom === Number(data.oldData!.nominal)) {
+            removed = true;
+            return false;
+          }
+          return true;
+        });
+      }
+      nextList.push({
+        email: payload.email,
+        nama: payload.nama,
+        tanggal: payload.tanggal,
+        item: payload.item,
+        nominal: payload.nominal
+      });
+
+      setPotonganData(nextList);
+      hrHubMemoryCache.potonganData = nextList;
+      safeSetItem('glow_potongan_cache', JSON.stringify(nextList));
+      setPotonganDialog((prev) => ({ ...prev, show: false }));
+      showKaryawanToast('success', `Potongan ${payload.nama} (Rp ${payload.nominal.toLocaleString('id-ID')}) berhasil disimpan.`);
+    } catch (err: any) {
+      showKaryawanToast('error', err?.message || 'Gagal menyimpan potongan.');
+    } finally {
+      setIsSubmittingPotongan(false);
+    }
+  };
+
+  const handlePotonganDelete = async (item: { tanggal: string; item: string; nominal: number; email?: string; nama?: string }) => {
+    const targetEmail = String(item.email || selectedSalaryStat?.email || '').toLowerCase().trim();
+    const targetNama = String(item.nama || selectedSalaryStat?.nama || '').trim();
+    if (!targetNama) return;
+
+    try {
+      const res = await api.deletePotongan({
+        email: targetEmail,
+        nama: targetNama,
+        tanggal: item.tanggal,
+        item: item.item,
+        nominal: Number(item.nominal || 0)
+      });
+      if (res && res.status === 'error') {
+        showKaryawanToast('error', res.message || 'Gagal menghapus potongan.');
+        return;
+      }
+
+      const nLow = targetNama.toLowerCase().trim();
+      let removed = false;
+      const nextList = potonganData.filter((p) => {
+        if (removed) return true;
+        const pE = String(p.email || p.Email || '').toLowerCase().trim();
+        const pN = String(p.nama || p.Nama || '').toLowerCase().trim();
+        const sameUser = (targetEmail && pE && pE === targetEmail) || (nLow && pN && pN === nLow);
+        const pDate = parseSheetDate(p.tanggal || p.Tanggal);
+        const pItem = String(p.item || p.keterangan || 'Potongan').trim();
+        const pNom = Number(p.nominal || p.Nominal || 0);
+        if (sameUser && pDate === item.tanggal && pItem === item.item && pNom === Number(item.nominal || 0)) {
+          removed = true;
+          return false;
+        }
+        return true;
+      });
+      setPotonganData(nextList);
+      hrHubMemoryCache.potonganData = nextList;
+      safeSetItem('glow_potongan_cache', JSON.stringify(nextList));
+      showKaryawanToast('success', `Potongan "${item.item}" berhasil dihapus.`);
+    } catch (err: any) {
+      showKaryawanToast('error', err?.message || 'Gagal menghapus potongan.');
+    }
+  };
+
+  const directorySummary = useMemo(() => {
+    let aktif = 0;
+    let tidakAktif = 0;
+    employeeData.forEach((emp) => {
+      if (!emp || !(emp.Nama || emp.nama)) return;
+      if (isEmpStatusInactive(emp)) tidakAktif++;
+      else aktif++;
+    });
+    return { total: aktif + tidakAktif, aktif, tidakAktif };
+  }, [employeeData]);
+
+  const filteredDirectoryEmployees = useMemo(() => {
+    const q = empSearchTerm.toLowerCase().trim();
+    return employeeData
+      .filter((emp) => {
+        if (!emp || !(emp.Nama || emp.nama)) return false;
+        const inactive = isEmpStatusInactive(emp);
+        if (empStatusFilter === 'Aktif' && inactive) return false;
+        if (empStatusFilter === 'Tidak Aktif' && !inactive) return false;
+
+        if (empBranchFilter !== 'Semua') {
+          const br = klutoBranchDirectory.resolveEmpBranch(emp) || emp.Cabang || '';
+          if (br.toLowerCase() !== empBranchFilter.toLowerCase()) return false;
+        }
+
+        if (q) {
+          const hay = `${emp.Nama || emp.nama || ''} ${emp.email || emp.Email || ''} ${emp.Jabatan || emp.jabatan || emp.Divisi || ''} ${emp.id_pegawai || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const aInact = isEmpStatusInactive(a) ? 1 : 0;
+        const bInact = isEmpStatusInactive(b) ? 1 : 0;
+        if (aInact !== bInact) return aInact - bInact;
+        return String(a.Nama || a.nama || '').localeCompare(String(b.Nama || b.nama || ''), 'id-ID');
+      });
+  }, [employeeData, empStatusFilter, empBranchFilter, empSearchTerm, klutoBranchDirectory]);
 
   const availableDivisions = useMemo(() => {
     const divisions = new Set<string>();
@@ -4331,37 +5331,43 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
         {/* NAVIGATION TABS */}
         {!selectedStat && (
         <div className="px-1">
-          <div className="flex p-1.5 bg-white/[0.03] backdrop-blur-3xl rounded-[28px] border border-white/5">
+          <div className="flex p-1.5 bg-white/[0.03] backdrop-blur-3xl rounded-[28px] border border-white/5 overflow-x-auto no-scrollbar gap-1">
              <button 
                 onClick={() => setActiveTab('harian')}
-                className={`flex-1 py-3 rounded-[22px] text-[10px] font-medium uppercase tracking-widest transition-all ${activeTab === 'harian' ? 'bg-white/10 text-white shadow-xl border border-white/10' : 'text-white/30 hover:text-white/50'}`}
+                className={`flex-1 min-w-[60px] py-3 px-2 rounded-[22px] text-[10px] font-medium uppercase tracking-widest transition-all whitespace-nowrap ${activeTab === 'harian' ? 'bg-white/10 text-white shadow-xl border border-white/10' : 'text-white/30 hover:text-white/50'}`}
              >
                 Daily
              </button>
              <button 
                 onClick={() => setActiveTab('performa')}
-                className={`flex-1 py-3 rounded-[22px] text-[10px] font-medium uppercase tracking-widest transition-all ${activeTab === 'performa' ? 'bg-white/10 text-white shadow-xl border border-white/10' : 'text-white/30 hover:text-white/50'}`}
+                className={`flex-1 min-w-[64px] py-3 px-2 rounded-[22px] text-[10px] font-medium uppercase tracking-widest transition-all whitespace-nowrap ${activeTab === 'performa' ? 'bg-white/10 text-white shadow-xl border border-white/10' : 'text-white/30 hover:text-white/50'}`}
              >
                 Report
              </button>
              <button 
                 onClick={() => setActiveTab('gaji')}
-                className={`flex-1 py-3 rounded-[22px] text-[10px] font-medium uppercase tracking-widest transition-all ${activeTab === 'gaji' ? 'bg-white/10 text-white shadow-xl border border-white/10' : 'text-white/30 hover:text-white/50'}`}
+                className={`flex-1 min-w-[62px] py-3 px-2 rounded-[22px] text-[10px] font-medium uppercase tracking-widest transition-all whitespace-nowrap ${activeTab === 'gaji' ? 'bg-white/10 text-white shadow-xl border border-white/10' : 'text-white/30 hover:text-white/50'}`}
              >
                 Salary
              </button>
              <button 
                 onClick={() => setActiveTab('omset')}
-                className={`flex-1 py-3 rounded-[22px] text-[10px] font-medium uppercase tracking-widest transition-all ${activeTab === 'omset' ? 'bg-emerald-500/20 text-emerald-400 shadow-xl border border-emerald-500/30' : 'text-white/30 hover:text-white/50'}`}
+                className={`flex-1 min-w-[82px] py-3 px-2 rounded-[22px] text-[10px] font-medium uppercase tracking-widest transition-all whitespace-nowrap ${activeTab === 'omset' ? 'bg-emerald-500/20 text-emerald-400 shadow-xl border border-emerald-500/30' : 'text-white/30 hover:text-white/50'}`}
              >
-                Omset vs Gaji
+                Omset
+             </button>
+             <button 
+                onClick={() => setActiveTab('karyawan')}
+                className={`flex-1 min-w-[74px] py-3 px-2 rounded-[22px] text-[10px] font-medium uppercase tracking-widest transition-all whitespace-nowrap ${activeTab === 'karyawan' ? 'bg-emerald-500/20 text-emerald-300 shadow-xl border border-emerald-400/30' : 'text-white/30 hover:text-white/50'}`}
+             >
+                Tim
              </button>
           </div>
         </div>
       )}
 
       {/* FILTER AREA */}
-      {!selectedStat && (
+      {!selectedStat && activeTab !== 'karyawan' && (
         <div className="px-1">
             <div className="relative bg-white/[0.03] backdrop-blur-3xl border border-white/5 rounded-[40px] p-6 shadow-2xl space-y-6 after:absolute after:inset-0 after:bg-white/[0.01] after:translate-x-1.5 after:translate-y-1.5 after:-z-10 after:rounded-[40px]">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -5401,6 +6407,7 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                      dashboardData.gajiStats
                        .map((emp, idx) => {
                          const isPaid = emp.sisa_gaji <= 0;
+                         const empTipe = normalizeTipeGaji(emp.tipe_gaji);
                        return (
                          <motion.div 
                            key={idx}
@@ -5417,7 +6424,19 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                                 <div className="text-left">
                                    <div className="flex flex-col gap-1.5 text-left">
                                       <h4 className="text-[14px] font-medium text-white uppercase tracking-tight leading-tight mb-0.5 break-words">{emp.nama}</h4>
-                                      <span className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.3em]">{emp.cabang}</span>
+                                      <div className="flex items-center flex-wrap gap-1.5">
+                                        <span className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.3em]">{emp.cabang}</span>
+                                        {empTipe === 'Flat' && (
+                                          <span className="px-1.5 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/30 text-[7.5px] font-semibold text-sky-300 uppercase tracking-wider">
+                                            FLAT
+                                          </span>
+                                        )}
+                                        {empTipe === 'Harian' && (
+                                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/30 text-[7.5px] font-semibold text-amber-300 uppercase tracking-wider">
+                                            HARIAN • {emp.hari_masuk_manual ?? emp.hadir ?? 0} HR
+                                          </span>
+                                        )}
+                                      </div>
                                    </div>
                                 </div>
                                 <div className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all ${isPaid ? 'bg-emerald-500 text-zinc-950 scale-110 shadow-lg shadow-emerald-400/20 ring-4 ring-emerald-500/10' : 'bg-white/5 text-white/10 border border-white/5'}`}>
@@ -5426,6 +6445,14 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                               </div>
 
                               <div className="flex flex-col gap-2.5 mb-6 py-4 border-y border-white/[0.05] -mx-5 px-5 bg-white/[0.01]">
+                                {empTipe === 'Harian' && (
+                                  <div className="flex justify-between items-center w-full">
+                                    <span className="text-[7.5px] font-medium text-white/30 uppercase tracking-[0.15em] leading-none">Masuk</span>
+                                    <span className="text-[10px] font-medium text-amber-300 leading-none">
+                                      {emp.hari_masuk_manual ?? emp.hadir ?? 0} Hr × Rp {(emp.gaji_pokok || 0).toLocaleString('id-ID')}
+                                    </span>
+                                  </div>
+                                )}
                                 {emp.total_omset > 0 && (
                                   <div className="flex justify-between items-center w-full">
                                     <span className="text-[7.5px] font-medium text-white/30 uppercase tracking-[0.15em] leading-none">Omset</span>
@@ -5450,6 +6477,12 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                                   <div className="flex justify-between items-center w-full">
                                     <span className="text-[7.5px] font-medium text-white/30 uppercase tracking-[0.15em] leading-none">Absen</span>
                                     <span className="text-[10px] font-medium text-emerald-400 leading-none">Rp {emp.bonus_absen.toLocaleString('id-ID')}</span>
+                                  </div>
+                                )}
+                                {(emp.total_potongan || 0) > 0 && (
+                                  <div className="flex justify-between items-center w-full">
+                                    <span className="text-[7.5px] font-medium text-white/30 uppercase tracking-[0.15em] leading-none">Potongan</span>
+                                    <span className="text-[10px] font-medium text-rose-400 leading-none">-Rp {(emp.total_potongan || 0).toLocaleString('id-ID')}</span>
                                   </div>
                                 )}
                               </div>
@@ -6120,6 +7153,308 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
               })()}
             </motion.div>
           )}
+
+          {activeTab === 'karyawan' && (
+            <motion.div
+              key="karyawan"
+              initial={{ opacity: 0, x: 20 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -20 }}
+              className="space-y-5 px-1"
+            >
+              {/* HEADER & RINGKASAN */}
+              <div className="bg-white/[0.03] backdrop-blur-3xl border border-white/10 rounded-[32px] p-5 shadow-2xl space-y-4">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div>
+                    <h2 className="text-lg font-medium text-white uppercase tracking-tight">Daftar Karyawan</h2>
+                    <p className="text-[10px] text-white/45 uppercase tracking-[0.2em]">
+                      Kelola Tim Reguler, Non-App (Flat / Harian) & Struktur Gaji
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddEmployeeForm((prev) => ({
+                          ...prev,
+                          cabang: prev.cabang || availableCabang[0] || 'Pagebangan',
+                          bulan_berlaku: new Date().toLocaleDateString('en-CA').slice(0, 7)
+                        }));
+                        setShowAddEmployeeModal(true);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[10px] font-semibold uppercase tracking-widest flex items-center gap-1.5 transition-all active:scale-95"
+                    >
+                      <UserPlus size={12} className="text-emerald-300" />
+                      <span>Tambah</span>
+                    </button>
+                    <button
+                      onClick={forceRefreshAllSalaryAndHistory}
+                      className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/75 text-[10px] font-medium uppercase tracking-widest flex items-center gap-1.5 transition-all"
+                    >
+                      <RefreshCw size={12} className={loading || isSyncing ? 'animate-spin text-emerald-400' : ''} />
+                      <span>Refresh</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* SUMMARY METRICS */}
+                <div className="grid grid-cols-3 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setEmpStatusFilter('Aktif')}
+                    className={`p-3.5 rounded-2xl border text-left transition-all ${
+                      empStatusFilter === 'Aktif'
+                        ? 'bg-emerald-500/15 border-emerald-400/40'
+                        : 'bg-white/[0.02] border-white/10 hover:bg-white/[0.05]'
+                    }`}
+                  >
+                    <p className="text-[9px] uppercase tracking-widest text-emerald-300/80">Aktif</p>
+                    <p className="text-2xl font-medium text-white mt-0.5">{directorySummary.aktif}</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEmpStatusFilter('Tidak Aktif')}
+                    className={`p-3.5 rounded-2xl border text-left transition-all ${
+                      empStatusFilter === 'Tidak Aktif'
+                        ? 'bg-rose-500/15 border-rose-400/40'
+                        : 'bg-white/[0.02] border-white/10 hover:bg-white/[0.05]'
+                    }`}
+                  >
+                    <p className="text-[9px] uppercase tracking-widest text-rose-300/80">Non-Aktif</p>
+                    <p className="text-2xl font-medium text-white mt-0.5">{directorySummary.tidakAktif}</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEmpStatusFilter('Semua')}
+                    className={`p-3.5 rounded-2xl border text-left transition-all ${
+                      empStatusFilter === 'Semua'
+                        ? 'bg-white/15 border-white/30'
+                        : 'bg-white/[0.02] border-white/10 hover:bg-white/[0.05]'
+                    }`}
+                  >
+                    <p className="text-[9px] uppercase tracking-widest text-white/50">Total Tim</p>
+                    <p className="text-2xl font-medium text-white mt-0.5">{directorySummary.total}</p>
+                  </button>
+                </div>
+
+                {/* FILTER CABANG & PENCARIAN */}
+                <div className="space-y-3 pt-1">
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                    {['Semua', ...availableCabang].map((br) => (
+                      <button
+                        key={br}
+                        type="button"
+                        onClick={() => setEmpBranchFilter(br)}
+                        className={`px-3.5 py-2 rounded-xl text-[10px] font-medium uppercase tracking-widest whitespace-nowrap border transition-all ${
+                          empBranchFilter === br
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                            : 'bg-white/[0.03] text-white/50 border-white/10 hover:text-white/80'
+                        }`}
+                      >
+                        {br}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="relative">
+                    <Search size={15} className="absolute left-4 top-1/2 -translate-y-1/2 text-emerald-400/70" />
+                    <input
+                      type="text"
+                      value={empSearchTerm}
+                      onChange={(e) => setEmpSearchTerm(e.target.value)}
+                      placeholder="Cari nama, email, jabatan, atau ID Kluto..."
+                      className="w-full pl-11 pr-10 py-3 rounded-2xl bg-black/30 border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-emerald-400/50"
+                    />
+                    {empSearchTerm && (
+                      <button
+                        type="button"
+                        onClick={() => setEmpSearchTerm('')}
+                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-white/40 hover:text-white"
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* DAFTAR KARTU KARYAWAN */}
+              {filteredDirectoryEmployees.length === 0 ? (
+                <div className="bg-white/[0.03] border border-white/10 rounded-[28px] p-10 text-center space-y-2">
+                  <Users size={28} className="text-white/25 mx-auto" />
+                  <p className="text-xs text-white/60">Tidak ada karyawan yang sesuai filter.</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {filteredDirectoryEmployees.map((emp, idx) => {
+                    const empName = emp.Nama || emp.nama || '';
+                    const empEmail = emp.email || emp.Email || '';
+                    const isInactive = isEmpStatusInactive(emp);
+                    const empTipeGaji = getEmpTipeGaji(emp);
+                    const isNonApp = empTipeGaji !== 'Reguler';
+                    const outDateStr = getEmpOutDateStr(emp);
+                    const resolvedBranch = emp.Cabang || emp.cabang || klutoBranchDirectory.resolveEmpBranch(emp) || '-';
+                    const nowYM = new Date().toLocaleDateString('en-CA').slice(0, 7);
+                    const empHist = getEmployeeMasterGajiHistory({ nama: empName, email: empEmail });
+                    const effMaster = empHist.find((h) => h.bulan_berlaku <= nowYM) || empHist[0] || null;
+                    const salFallback = !effMaster
+                      ? salaryDetails.find((s: any) => {
+                          const sE = String(s.email || s.Email || '').toLowerCase().trim();
+                          const sN = String(s.nama || s.Nama || '').toLowerCase().trim();
+                          return (empEmail && sE === empEmail.toLowerCase().trim()) || (empName && sN === empName.toLowerCase().trim());
+                        })
+                      : null;
+
+                    const dispGP = effMaster ? effMaster.gaji_pokok : Number(salFallback?.gaji_pokok ?? emp.gaji_akhir ?? 0);
+                    const dispUM = effMaster ? effMaster.uang_makan : Number(salFallback?.uang_makan ?? 0);
+                    const dispBD = effMaster ? effMaster.bonus_disiplin : Number(salFallback?.bonus_disiplin ?? 0);
+                    const dispTO = effMaster ? effMaster.target_omset : Number(salFallback?.target_omset ?? 0);
+                    const effSince = effMaster?.bulan_berlaku || salFallback?.effective_salary_since || '';
+
+                    return (
+                      <div
+                        key={`${empEmail || empName}_${idx}`}
+                        className={`rounded-[28px] p-5 border backdrop-blur-2xl shadow-xl space-y-4 transition-all ${
+                          isInactive
+                            ? 'bg-rose-950/20 border-rose-500/25 opacity-90'
+                            : 'bg-white/[0.04] border-white/10 hover:border-emerald-400/30'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h3 className="text-sm font-semibold text-white truncate">{empName}</h3>
+                              <span
+                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-semibold uppercase tracking-wider border ${
+                                  isInactive
+                                    ? 'bg-rose-500/20 text-rose-300 border-rose-400/35'
+                                    : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/35'
+                                }`}
+                              >
+                                {isInactive ? <UserX size={10} /> : <UserCheck size={10} />}
+                                {isInactive ? 'Tidak Aktif' : 'Aktif'}
+                              </span>
+                              {empTipeGaji === 'Flat' && (
+                                <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold uppercase tracking-wider bg-sky-500/20 text-sky-300 border border-sky-400/35">
+                                  Bulanan Flat • Non-App
+                                </span>
+                              )}
+                              {empTipeGaji === 'Harian' && (
+                                <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-400/35">
+                                  Harian • Non-App
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-white/45 truncate mt-0.5">
+                              {isNonApp ? 'Tanpa Akses Login Aplikasi' : (empEmail || 'Tanpa email')}
+                            </p>
+                            <div className="flex items-center gap-2 flex-wrap mt-2 text-[10px] text-white/70">
+                              <span className="px-2 py-0.5 rounded-lg bg-white/5 border border-white/10">
+                                {emp.Jabatan || emp.jabatan || emp.Divisi || '-'}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 flex items-center gap-1">
+                                <Building2 size={10} className="text-emerald-400" />
+                                {resolvedBranch}
+                              </span>
+                              {emp.JamKhusus && !isNonApp && (
+                                <span className="px-2 py-0.5 rounded-lg bg-amber-500/10 border border-amber-400/25 text-amber-200 flex items-center gap-1">
+                                  <Clock size={10} />
+                                  {emp.JamKhusus}
+                                </span>
+                              )}
+                              {emp.id_pegawai && (
+                                <span className="px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-white/55">
+                                  ID: {emp.id_pegawai}
+                                </span>
+                              )}
+                            </div>
+                            {isInactive && outDateStr && (
+                              <p className="text-[10px] text-rose-300/80 mt-1.5">
+                                Non-aktif sejak: <span className="font-semibold">{outDateStr}</span>
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* STRUKTUR GAJI AKTIF */}
+                        <div className="rounded-2xl bg-black/30 border border-white/10 p-3.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[9px] uppercase tracking-widest text-white/45">
+                              Struktur Gaji Saat Ini
+                            </span>
+                            <span className="text-[9px] uppercase tracking-wider text-emerald-300/90 font-medium">
+                              {effSince ? `Berlaku mulai ${getMonthLabel(effSince)}` : 'Belum diatur'}
+                            </span>
+                          </div>
+                          {isNonApp ? (
+                            <div className="grid grid-cols-2 gap-2 text-[11px]">
+                              <div className="bg-white/[0.03] rounded-xl px-2.5 py-2 border border-white/5">
+                                <p className="text-[9px] text-white/40 uppercase">
+                                  {empTipeGaji === 'Harian' ? 'Upah Harian / Hr' : 'Gaji Bulanan Flat'}
+                                </p>
+                                <p className="text-white font-medium mt-0.5">Rp {dispGP.toLocaleString('id-ID')}</p>
+                              </div>
+                              <div className="bg-white/[0.03] rounded-xl px-2.5 py-2 border border-white/5">
+                                <p className="text-[9px] text-white/40 uppercase">
+                                  {empTipeGaji === 'Harian' ? 'Uang Makan / Hr' : 'Sistem Absensi'}
+                                </p>
+                                <p className="text-white font-medium mt-0.5">
+                                  {empTipeGaji === 'Harian'
+                                    ? (dispUM > 0 ? `Rp ${dispUM.toLocaleString('id-ID')}` : 'Tanpa Uang Makan')
+                                    : 'Otomatis Full / Bln'}
+                                </p>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-2 text-[11px]">
+                              <div className="bg-white/[0.03] rounded-xl px-2.5 py-2 border border-white/5">
+                                <p className="text-[9px] text-white/40 uppercase">Gaji Pokok</p>
+                                <p className="text-white font-medium mt-0.5">Rp {dispGP.toLocaleString('id-ID')}</p>
+                              </div>
+                              <div className="bg-white/[0.03] rounded-xl px-2.5 py-2 border border-white/5">
+                                <p className="text-[9px] text-white/40 uppercase">Uang Makan / Hr</p>
+                                <p className="text-white font-medium mt-0.5">Rp {dispUM.toLocaleString('id-ID')}</p>
+                              </div>
+                              <div className="bg-white/[0.03] rounded-xl px-2.5 py-2 border border-white/5">
+                                <p className="text-[9px] text-white/40 uppercase">Bonus Disiplin / Hr</p>
+                                <p className="text-white font-medium mt-0.5">Rp {dispBD.toLocaleString('id-ID')}</p>
+                              </div>
+                              <div className="bg-white/[0.03] rounded-xl px-2.5 py-2 border border-white/5">
+                                <p className="text-[9px] text-white/40 uppercase">Target Omset</p>
+                                <p className="text-white font-medium mt-0.5">
+                                  {dispTO > 0 ? `Rp ${dispTO.toLocaleString('id-ID')}` : 'Tanpa Target'}
+                                </p>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* TOMBOL AKSI */}
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditEmployeeModal(emp)}
+                            className="py-2.5 px-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/15 text-white text-[10px] font-medium uppercase tracking-widest flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+                          >
+                            <SlidersHorizontal size={12} className="text-emerald-300" />
+                            <span>Profil & Status</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openSalaryMasterModal(emp)}
+                            className="py-2.5 px-3 rounded-2xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-200 text-[10px] font-medium uppercase tracking-widest flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+                          >
+                            <Wallet size={12} className="text-emerald-300" />
+                            <span>Atur Gaji</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </motion.div>
+          )}
         </AnimatePresence>
       )}
       </div>
@@ -6670,9 +8005,23 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                onClick={e => e.stopPropagation()}
              >
                 {(() => {
-                  const harianPrecise = (selectedSalaryStat.gaji_pokok || 2500000) / (selectedSalaryStat.hari_kerja || 28);
+                  const empTipeGaji: TipeGaji = normalizeTipeGaji(selectedSalaryStat.tipe_gaji);
+                  const isFlat = empTipeGaji === 'Flat';
+                  const isHarian = empTipeGaji === 'Harian';
+                  const isNonApp = isFlat || isHarian;
+                  const harianPrecise = isHarian
+                    ? Number(selectedSalaryStat.gaji_pokok || 0)
+                    : (selectedSalaryStat.gaji_pokok || 2500000) / (selectedSalaryStat.hari_kerja || 28);
                   const displayGajiHarian = Math.round(harianPrecise);
                   const isPaid = selectedSalaryStat.sisa_gaji <= 0;
+                  const activeModalPeriod =
+                    selectedSalaryStat?.month ||
+                    selectedSalaryStat?.periode ||
+                    selectedSalaryStat?.sourceMonth ||
+                    Array.from(filterMonths)[0] ||
+                    new Date().toISOString().slice(0, 7);
+                  const isMultiMonthSelected = filterMonths.size > 1;
+                  const hariMasukHarian = Number(selectedSalaryStat.hari_masuk_manual ?? selectedSalaryStat.hadir ?? 0);
                   return (
                     <>
                       {/* Absolute Top-Right Close Button */}
@@ -6696,8 +8045,22 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                 <div className="mb-6 sm:mb-10 text-white">
                   <div className="flex justify-between items-start mb-6">
                     <div>
-                      <h4 className="text-[9px] font-medium uppercase tracking-[0.3em] text-white/40 mb-2 italic">Gaji Aktual Bulan Ini</h4>
-                      <h5 className="text-[10px] font-medium uppercase tracking-widest text-emerald-400 mb-2 sm:mb-4">{selectedSalaryStat.periode_label || "MARET 2026"}</h5>
+                      <div className="flex items-center gap-2 flex-wrap mb-2">
+                        <h4 className="text-[9px] font-medium uppercase tracking-[0.3em] text-white/40 italic">Gaji Aktual Bulan Ini</h4>
+                        {isFlat && (
+                          <span className="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-[8px] font-semibold uppercase tracking-wider text-sky-300">
+                            Bulanan Flat • Non-App
+                          </span>
+                        )}
+                        {isHarian && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/35 text-[8px] font-semibold uppercase tracking-wider text-amber-300">
+                            Harian • Non-App
+                          </span>
+                        )}
+                      </div>
+                      <h5 className="text-[10px] font-medium uppercase tracking-widest text-emerald-400 mb-2 sm:mb-4">
+                        {selectedSalaryStat.nama} • {selectedSalaryStat.periode_label || "MARET 2026"}
+                      </h5>
                       <h2 className="text-3xl sm:text-4xl font-light tracking-tighter leading-none">
                         Rp {Math.round(selectedSalaryStat.gaji_aktual || 0).toLocaleString('id-ID')}
                       </h2>
@@ -6711,6 +8074,19 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                   </div>
                   
                   <div className="w-full h-px bg-white/10 mb-6" />
+
+                  {(selectedSalaryStat.total_potongan || 0) > 0 && (
+                    <div className="flex justify-between items-center mb-3">
+                      <div>
+                        <h4 className="text-[11px] font-medium uppercase tracking-[0.25em] text-white/40 italic">
+                          Potongan Manual <span className="text-[9px] text-white/25">(sudah mengurangi gaji aktual)</span>
+                        </h4>
+                      </div>
+                      <span className="text-xs sm:text-sm font-medium text-rose-400 italic">
+                        -Rp {(selectedSalaryStat.total_potongan || 0).toLocaleString('id-ID')}
+                      </span>
+                    </div>
+                  )}
 
                   <div className="flex justify-between items-center mb-4 sm:mb-6">
                     <div>
@@ -6783,74 +8159,185 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                   </div>
                 </div>
 
+                {/* INPUT HARI MASUK KHUSUS KARYAWAN HARIAN (NON-APLIKASI) */}
+                {isHarian && (
+                  <div className="mb-10 p-4 rounded-3xl bg-amber-500/10 border border-amber-400/30 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-300">
+                          Input Hari Masuk (Harian)
+                        </p>
+                        <p className="text-[10px] text-white/55 mt-0.5">
+                          Periode {getMonthLabel(activeModalPeriod)} • Upah Rp {displayGajiHarian.toLocaleString('id-ID')} / hari
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-amber-200">
+                        {hariMasukHarian} Hari
+                      </span>
+                    </div>
+
+                    {isMultiMonthSelected ? (
+                      <p className="text-[11px] text-amber-200/80">
+                        Pilih 1 bulan saja pada filter periode untuk mengubah jumlah hari masuk manual.
+                      </p>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isSavingHarianManual}
+                          onClick={() => {
+                            const cur = Number(String(harianManualDraft || '0').replace(',', '.')) || 0;
+                            const nextVal = Math.max(0, Math.round((cur - 1) * 10) / 10);
+                            setHarianManualDraft(String(nextVal));
+                          }}
+                          className="w-10 h-10 rounded-xl bg-black/40 hover:bg-black/60 border border-white/15 text-white font-bold text-base flex items-center justify-center active:scale-95 transition-all"
+                        >
+                          −
+                        </button>
+                        <input
+                          type="number"
+                          min={0}
+                          max={31}
+                          step="0.5"
+                          value={harianManualDraft}
+                          onChange={(e) => setHarianManualDraft(e.target.value)}
+                          className="flex-1 h-10 px-3 rounded-xl bg-black/40 border border-amber-400/40 text-center text-sm font-semibold text-white focus:outline-none focus:border-amber-300"
+                          placeholder="0"
+                        />
+                        <button
+                          type="button"
+                          disabled={isSavingHarianManual}
+                          onClick={() => {
+                            const cur = Number(String(harianManualDraft || '0').replace(',', '.')) || 0;
+                            const nextVal = Math.min(31, Math.round((cur + 1) * 10) / 10);
+                            setHarianManualDraft(String(nextVal));
+                          }}
+                          className="w-10 h-10 rounded-xl bg-black/40 hover:bg-black/60 border border-white/15 text-white font-bold text-base flex items-center justify-center active:scale-95 transition-all"
+                        >
+                          +
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSavingHarianManual}
+                          onClick={() => handleSaveHarianManual(selectedSalaryStat)}
+                          className="px-4 h-10 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-[11px] font-bold uppercase tracking-wider shadow-lg disabled:opacity-50 active:scale-95 transition-all"
+                        >
+                          {isSavingHarianManual ? '...' : 'Simpan'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* RINCIAN PENDAPATAN AKTUAL */}
                 <div className="mb-12 space-y-8">
                   <h4 className="text-[10px] font-medium uppercase tracking-[0.3em] text-white/40 italic border-b border-white/5 pb-4">Rincian Pendapatan Aktual</h4>
                   
-                  <div className="flex justify-between items-center group">
-                    <div>
-                      <h5 className="text-sm font-medium text-white mb-1">Hadir (Semua Kehadiran)</h5>
-                      <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{selectedSalaryStat.hadir || 0} HARI × RP {displayGajiHarian.toLocaleString('id-ID')}</p>
-                    </div>
-                    <span className="text-sm font-medium text-emerald-400 italic">Rp {((selectedSalaryStat.hadir || 0) === (selectedSalaryStat.hari_kerja || 28) ? (selectedSalaryStat.gaji_pokok || 2500000) : Math.round((selectedSalaryStat.hadir || 0) * harianPrecise)).toLocaleString('id-ID')}</span>
-                  </div>
-
-                  <div className="flex justify-between items-center group">
-                    <div>
-                      <h5 className="text-sm font-medium text-white mb-1">Bonus Disiplin (15 mnt sebelum jam masuk)</h5>
-                      <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{selectedSalaryStat.disiplin || 0} HARI × RP {(selectedSalaryStat.bonus_disiplin ?? 5000).toLocaleString('id-ID')}</p>
-                    </div>
-                    <span className="text-sm font-medium text-emerald-400 italic">Rp {((selectedSalaryStat.disiplin || 0) * (selectedSalaryStat.bonus_disiplin ?? 5000)).toLocaleString('id-ID')}</span>
-                  </div>
-
-                  <div className="flex justify-between items-center group">
-                    <div>
-                      <h5 className="text-sm font-medium text-white mb-1">Uang Makan (Tidak telat / setengah hari)</h5>
-                      <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{Math.max(0, (selectedSalaryStat.hadir || 0) - (selectedSalaryStat.telat || 0) - (selectedSalaryStat.hariLibur || 0) - ((selectedSalaryStat.setengah_hari_weekday || 0) + (selectedSalaryStat.setengah_hari_weekend || 0)))} HARI × RP {(selectedSalaryStat.uang_makan ?? 20000).toLocaleString('id-ID')}</p>
-                    </div>
-                    <span className="text-sm font-medium text-emerald-400 italic">Rp {(Math.max(0, (selectedSalaryStat.hadir || 0) - (selectedSalaryStat.telat || 0) - (selectedSalaryStat.hariLibur || 0) - ((selectedSalaryStat.setengah_hari_weekday || 0) + (selectedSalaryStat.setengah_hari_weekend || 0))) * (selectedSalaryStat.uang_makan ?? 20000)).toLocaleString('id-ID')}</span>
-                  </div>
-
-                  <div className="flex justify-between items-center group">
-                    <div>
-                      <h5 className="text-sm font-medium text-white mb-1">Bonus Absen</h5>
-                      <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{selectedSalaryStat.bonus_absen > 0 ? 'ABSEN FULL' : 'BELUM FULL'}</p>
-                    </div>
-                    <span className="text-sm font-medium text-emerald-400 italic">Rp {(selectedSalaryStat.bonus_absen || 0).toLocaleString('id-ID')}</span>
-                  </div>
-
-                  <div className="flex justify-between items-start group">
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2 mb-1">
-                        <h5 className="text-sm font-medium text-white">Point Omset</h5>
+                  {isFlat ? (
+                    <div className="flex justify-between items-center group">
+                      <div>
+                        <h5 className="text-sm font-medium text-white mb-1">Gaji Bulanan Tetap (Flat)</h5>
+                        <p className="text-[10px] text-sky-300/70 font-medium tracking-widest uppercase">OTOMATIS FULL BULANAN • TANPA ABSENSI APLIKASI</p>
                       </div>
-                      <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">
-                        {selectedSalaryStat.total_point > 0 
-                          ? `${selectedSalaryStat.total_point} P × RP ${((selectedSalaryStat.point_rp || 0) / (selectedSalaryStat.total_point || 1)).toLocaleString('id-ID')}` 
-                          : 'BELUM ADA POINT'}
-                      </p>
+                      <span className="text-sm font-medium text-emerald-400 italic">Rp {Math.round(selectedSalaryStat.gaji_pokok || 0).toLocaleString('id-ID')}</span>
                     </div>
-
-                    <div className="flex flex-col items-end gap-1.5 text-right">
-                      {selectedSalaryStat.total_point > 0 && (
-                        <button
-                          onClick={() => setShowPointDetails(true)}
-                          className="inline-flex items-center gap-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/10 px-3 py-1 rounded-full text-[10px] font-medium transition-all shadow-sm active:scale-95 duration-100 cursor-pointer"
-                        >
-                          <Info className="w-3.5 h-3.5" />
-                          <span>Rincian</span>
-                        </button>
+                  ) : isHarian ? (
+                    <>
+                      <div className="flex justify-between items-center group">
+                        <div>
+                          <h5 className="text-sm font-medium text-white mb-1">Upah Harian</h5>
+                          <p className="text-[10px] text-amber-300/75 font-medium tracking-widest uppercase">
+                            {hariMasukHarian} HARI × RP {displayGajiHarian.toLocaleString('id-ID')}
+                          </p>
+                        </div>
+                        <span className="text-sm font-medium text-emerald-400 italic">
+                          Rp {Math.round(hariMasukHarian * displayGajiHarian).toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                      {(selectedSalaryStat.uang_makan || 0) > 0 && (
+                        <div className="flex justify-between items-center group">
+                          <div>
+                            <h5 className="text-sm font-medium text-white mb-1">Uang Makan Harian</h5>
+                            <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">
+                              {hariMasukHarian} HARI × RP {(selectedSalaryStat.uang_makan || 0).toLocaleString('id-ID')}
+                            </p>
+                          </div>
+                          <span className="text-sm font-medium text-emerald-400 italic">
+                            Rp {Math.round(hariMasukHarian * (selectedSalaryStat.uang_makan || 0)).toLocaleString('id-ID')}
+                          </span>
+                        </div>
                       )}
-                      <span className="text-sm font-medium text-emerald-400 italic">
-                        Rp {(selectedSalaryStat.point_rp || 0).toLocaleString('id-ID')}
-                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex justify-between items-center group">
+                        <div>
+                          <h5 className="text-sm font-medium text-white mb-1">Hadir (Semua Kehadiran)</h5>
+                          <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{selectedSalaryStat.hadir || 0} HARI × RP {displayGajiHarian.toLocaleString('id-ID')}</p>
+                        </div>
+                        <span className="text-sm font-medium text-emerald-400 italic">Rp {((selectedSalaryStat.hadir || 0) === (selectedSalaryStat.hari_kerja || 28) ? (selectedSalaryStat.gaji_pokok || 2500000) : Math.round((selectedSalaryStat.hadir || 0) * harianPrecise)).toLocaleString('id-ID')}</span>
+                      </div>
+
+                      <div className="flex justify-between items-center group">
+                        <div>
+                          <h5 className="text-sm font-medium text-white mb-1">Bonus Disiplin (15 mnt sebelum jam masuk)</h5>
+                          <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{selectedSalaryStat.disiplin || 0} HARI × RP {(selectedSalaryStat.bonus_disiplin ?? 5000).toLocaleString('id-ID')}</p>
+                        </div>
+                        <span className="text-sm font-medium text-emerald-400 italic">Rp {((selectedSalaryStat.disiplin || 0) * (selectedSalaryStat.bonus_disiplin ?? 5000)).toLocaleString('id-ID')}</span>
+                      </div>
+
+                      <div className="flex justify-between items-center group">
+                        <div>
+                          <h5 className="text-sm font-medium text-white mb-1">Uang Makan (Tidak telat / setengah hari)</h5>
+                          <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{Math.max(0, (selectedSalaryStat.hadir || 0) - (selectedSalaryStat.telat || 0) - (selectedSalaryStat.hariLibur || 0) - ((selectedSalaryStat.setengah_hari_weekday || 0) + (selectedSalaryStat.setengah_hari_weekend || 0)))} HARI × RP {(selectedSalaryStat.uang_makan ?? 20000).toLocaleString('id-ID')}</p>
+                        </div>
+                        <span className="text-sm font-medium text-emerald-400 italic">Rp {(Math.max(0, (selectedSalaryStat.hadir || 0) - (selectedSalaryStat.telat || 0) - (selectedSalaryStat.hariLibur || 0) - ((selectedSalaryStat.setengah_hari_weekday || 0) + (selectedSalaryStat.setengah_hari_weekend || 0))) * (selectedSalaryStat.uang_makan ?? 20000)).toLocaleString('id-ID')}</span>
+                      </div>
+
+                      <div className="flex justify-between items-center group">
+                        <div>
+                          <h5 className="text-sm font-medium text-white mb-1">Bonus Absen</h5>
+                          <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{selectedSalaryStat.bonus_absen > 0 ? 'ABSEN FULL' : 'BELUM FULL'}</p>
+                        </div>
+                        <span className="text-sm font-medium text-emerald-400 italic">Rp {(selectedSalaryStat.bonus_absen || 0).toLocaleString('id-ID')}</span>
+                      </div>
+                    </>
+                  )}
+
+                  {(!isNonApp || (selectedSalaryStat.total_point || 0) > 0) && (
+                    <div className="flex justify-between items-start group">
+                      <div className="flex-1">
+                        <div className="flex items-center gap-2 mb-1">
+                          <h5 className="text-sm font-medium text-white">Point Omset</h5>
+                        </div>
+                        <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">
+                          {selectedSalaryStat.total_point > 0 
+                            ? `${selectedSalaryStat.total_point} P × RP ${((selectedSalaryStat.point_rp || 0) / (selectedSalaryStat.total_point || 1)).toLocaleString('id-ID')}` 
+                            : 'BELUM ADA POINT'}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-col items-end gap-1.5 text-right">
+                        {selectedSalaryStat.total_point > 0 && (
+                          <button
+                            onClick={() => setShowPointDetails(true)}
+                            className="inline-flex items-center gap-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/10 px-3 py-1 rounded-full text-[10px] font-medium transition-all shadow-sm active:scale-95 duration-100 cursor-pointer"
+                          >
+                            <Info className="w-3.5 h-3.5" />
+                            <span>Rincian</span>
+                          </button>
+                        )}
+                        <span className="text-sm font-medium text-emerald-400 italic">
+                          Rp {(selectedSalaryStat.point_rp || 0).toLocaleString('id-ID')}
+                        </span>
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   <div className="flex justify-between items-start group">
                     <div className="flex-1">
                       <div className="flex items-center gap-2 mb-1">
-                        <h5 className="text-sm font-medium text-white">Komisi</h5>
+                        <h5 className="text-sm font-medium text-white">Komisi / Bonus Tambahan</h5>
                       </div>
                       <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">
                         Total Komisi Bulan Ini
@@ -6875,28 +8362,144 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                 {/* POTONGAN */}
                 <div className="mb-12 space-y-8">
                   <h4 className="text-[10px] font-medium uppercase tracking-[0.3em] text-white/40 italic border-b border-white/5 pb-4">Rincian Potongan Aktual</h4>
-                                  <div className="flex justify-between items-center group">
-                    <div>
-                      <h5 className="text-sm font-medium text-white mb-1">Libur Hari Krusial</h5>
-                      <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{selectedSalaryStat.libur_krusial || 0} HARI × RP {displayGajiHarian.toLocaleString('id-ID')}</p>
-                    </div>
-                    <span className="text-sm font-medium text-[#d25151] italic">-Rp {Math.round((selectedSalaryStat.libur_krusial || 0) * harianPrecise).toLocaleString('id-ID')}</span>
-                  </div>
+                  {!isNonApp && (
+                    <>
+                      <div className="flex justify-between items-center group">
+                        <div>
+                          <h5 className="text-sm font-medium text-white mb-1">Libur Hari Krusial</h5>
+                          <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{selectedSalaryStat.libur_krusial || 0} HARI × RP {displayGajiHarian.toLocaleString('id-ID')}</p>
+                        </div>
+                        <span className="text-sm font-medium text-[#d25151] italic">-Rp {Math.round((selectedSalaryStat.libur_krusial || 0) * harianPrecise).toLocaleString('id-ID')}</span>
+                      </div>
 
-                  <div className="flex justify-between items-center group">
-                    <div>
-                      <h5 className="text-sm font-medium text-white mb-1">1/2 Hari Weekday</h5>
-                      <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{selectedSalaryStat.setengah_hari_weekday || 0} HARI × RP {Math.round(displayGajiHarian / 2).toLocaleString('id-ID')}</p>
-                    </div>
-                    <span className="text-sm font-medium text-[#d25151] italic">-Rp {Math.round((selectedSalaryStat.setengah_hari_weekday || 0) * (harianPrecise / 2)).toLocaleString('id-ID')}</span>
-                  </div>
+                      <div className="flex justify-between items-center group">
+                        <div>
+                          <h5 className="text-sm font-medium text-white mb-1">1/2 Hari Weekday</h5>
+                          <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{selectedSalaryStat.setengah_hari_weekday || 0} HARI × RP {Math.round(displayGajiHarian / 2).toLocaleString('id-ID')}</p>
+                        </div>
+                        <span className="text-sm font-medium text-[#d25151] italic">-Rp {Math.round((selectedSalaryStat.setengah_hari_weekday || 0) * (harianPrecise / 2)).toLocaleString('id-ID')}</span>
+                      </div>
 
-                  <div className="flex justify-between items-center group">
-                    <div>
-                      <h5 className="text-sm font-medium text-white mb-1">1/2 Hari Krusial</h5>
-                      <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{selectedSalaryStat.setengah_hari_weekend || 0} HARI × RP {displayGajiHarian.toLocaleString('id-ID')}</p>
+                      <div className="flex justify-between items-center group">
+                        <div>
+                          <h5 className="text-sm font-medium text-white mb-1">1/2 Hari Krusial</h5>
+                          <p className="text-[10px] text-white/30 font-medium tracking-widest uppercase">{selectedSalaryStat.setengah_hari_weekend || 0} HARI × RP {displayGajiHarian.toLocaleString('id-ID')}</p>
+                        </div>
+                        <span className="text-sm font-medium text-[#d25151] italic">-Rp {Math.round((selectedSalaryStat.setengah_hari_weekend || 0) * harianPrecise).toLocaleString('id-ID')}</span>
+                      </div>
+                    </>
+                  )}
+
+                  {/* POTONGAN MANUAL (UNTUK SEMUA KARYAWAN: FLAT, HARIAN & REGULER) */}
+                  <div className="pt-1">
+                    <div className="flex justify-between items-center mb-4 border-b border-white/5 pb-4">
+                      <div className="flex items-center gap-3">
+                        <h5 className="text-sm font-medium uppercase text-white/60 tracking-widest">Potongan</h5>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const todayISO = new Date().toISOString().slice(0, 10);
+                            const defaultDate = todayISO.startsWith(activeModalPeriod) ? todayISO : `${activeModalPeriod}-01`;
+                            setPotonganDialog({
+                              show: true,
+                              isEdit: false,
+                              data: {
+                                tanggal: defaultDate,
+                                item: '',
+                                nominal: '',
+                                email: selectedSalaryStat?.email || '',
+                                nama: selectedSalaryStat?.nama || ''
+                              }
+                            });
+                          }}
+                          className="flex items-center gap-1.5 px-2.5 py-1 bg-rose-500/20 text-rose-300 rounded-full hover:bg-rose-500/30 transition-all border border-rose-500/30 text-[10px] font-medium uppercase tracking-wider"
+                        >
+                          <Plus size={12} />
+                          <span>Tambah</span>
+                        </button>
+                      </div>
+                      <span className="text-sm font-medium text-rose-400 italic">-Rp {(selectedSalaryStat.total_potongan || 0).toLocaleString('id-ID')}</span>
                     </div>
-                    <span className="text-sm font-medium text-[#d25151] italic">-Rp {Math.round((selectedSalaryStat.setengah_hari_weekend || 0) * harianPrecise).toLocaleString('id-ID')}</span>
+                    <div className="space-y-2">
+                      {(selectedSalaryStat.potongan_list || []).length > 0 ? (
+                        selectedSalaryStat.potongan_list.map((item: any, i: number) => {
+                          const safeDateISO =
+                            parseSheetDate(item.tanggal, activeModalPeriod) ||
+                            (new Date().toISOString().slice(0, 10).startsWith(activeModalPeriod)
+                              ? new Date().toISOString().slice(0, 10)
+                              : `${activeModalPeriod}-01`);
+                          const openEditPotongan = () => {
+                            setPotonganDialog({
+                              show: true,
+                              isEdit: true,
+                              data: {
+                                tanggal: safeDateISO,
+                                item: item.item || item.keterangan || 'Potongan',
+                                nominal: formatRupiahInput(item.nominal || 0),
+                                email: selectedSalaryStat?.email || '',
+                                nama: selectedSalaryStat?.nama || '',
+                                oldData: {
+                                  tanggal: safeDateISO,
+                                  item: item.item || item.keterangan || 'Potongan',
+                                  nominal: Number(item.nominal || 0)
+                                }
+                              }
+                            });
+                          };
+                          return (
+                            <div
+                              key={i}
+                              onClick={openEditPotongan}
+                              className="w-full flex justify-between items-center bg-rose-500/[0.06] p-3 rounded-xl group hover:bg-rose-500/[0.12] transition-all border border-rose-500/15 cursor-pointer"
+                            >
+                              <div className="flex flex-col min-w-0 pr-2">
+                                <p className="text-[11px] font-medium text-white/90 group-hover:text-white transition-colors truncate">
+                                  {item.item || item.keterangan || 'Potongan'}
+                                </p>
+                                <p className="text-[9px] text-white/40 font-medium tracking-widest uppercase mt-0.5">
+                                  {formatIndoDateShort(safeDateISO) || safeDateISO}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="text-xs font-medium text-rose-300 italic tracking-tighter leading-none mr-1">
+                                  -Rp {(Number(item.nominal) || 0).toLocaleString('id-ID')}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditPotongan();
+                                  }}
+                                  title="Edit Potongan"
+                                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 hover:text-white transition-all"
+                                >
+                                  <Pencil size={11} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handlePotonganDelete({
+                                      tanggal: safeDateISO,
+                                      item: item.item || item.keterangan || 'Potongan',
+                                      nominal: Number(item.nominal || 0),
+                                      email: selectedSalaryStat?.email || '',
+                                      nama: selectedSalaryStat?.nama || ''
+                                    });
+                                  }}
+                                  title="Hapus Potongan"
+                                  className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/25 text-red-400 transition-all"
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <p className="text-[10px] text-white/30 italic">Tidak ada potongan manual pada periode ini.</p>
+                      )}
+                    </div>
                   </div>
 
                   <div className="pt-2">
@@ -6906,14 +8509,8 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                         <button
                           type="button"
                           onClick={() => {
-                            const activePeriod =
-                              selectedSalaryStat?.month ||
-                              selectedSalaryStat?.periode ||
-                              selectedSalaryStat?.sourceMonth ||
-                              Array.from(filterMonths)[0] ||
-                              new Date().toISOString().slice(0, 7);
                             const todayISO = new Date().toISOString().slice(0, 10);
-                            const defaultDate = todayISO.startsWith(activePeriod) ? todayISO : `${activePeriod}-01`;
+                            const defaultDate = todayISO.startsWith(activeModalPeriod) ? todayISO : `${activeModalPeriod}-01`;
                             setKasbonAdjustMode('direct');
                             setKasbonAdjustAmount('');
                             setKasbonDialog({
@@ -6939,17 +8536,11 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                     <div className="space-y-2">
                       {(selectedSalaryStat.kasbon_list || []).length > 0 ? (
                         selectedSalaryStat.kasbon_list.map((item: any, i: number) => {
-                          const activePeriod =
-                            selectedSalaryStat?.month ||
-                            selectedSalaryStat?.periode ||
-                            selectedSalaryStat?.sourceMonth ||
-                            Array.from(filterMonths)[0] ||
-                            new Date().toISOString().slice(0, 7);
                           const safeDateISO =
-                            parseSheetDate(item.tanggal, activePeriod) ||
-                            ( new Date().toISOString().slice(0, 10).startsWith(activePeriod)
+                            parseSheetDate(item.tanggal, activeModalPeriod) ||
+                            ( new Date().toISOString().slice(0, 10).startsWith(activeModalPeriod)
                               ? new Date().toISOString().slice(0, 10)
-                              : `${activePeriod}-01` );
+                              : `${activeModalPeriod}-01` );
                           const openEditKasbon = (initialMode: 'direct' | 'add' | 'subtract' = 'direct') => {
                             setKasbonAdjustMode(initialMode);
                             setKasbonAdjustAmount('');
@@ -7050,146 +8641,159 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                 </div>
 
                 {/* PARAMETER PERHITUNGAN */}
-                <div className="mb-12 space-y-8">
-                  <h4 className="text-[10px] font-medium uppercase tracking-[0.3em] text-white/40 italic border-b border-white/5 pb-4">Parameter Perhitungan</h4>
-                  
-                  <div className="grid grid-cols-2 gap-8">
-                    <div>
-                      <h5 className="text-[10px] font-medium uppercase text-white/20 tracking-widest mb-2">Gaji Pokok / Bulan</h5>
-                      <p className="text-md sm:text-lg font-medium text-white italic tracking-tighter">Rp {(selectedSalaryStat.gaji_pokok || 2500000).toLocaleString('id-ID')}</p>
-                    </div>
-                    <div>
-                      <h5 className="text-[10px] font-medium uppercase text-white/20 tracking-widest mb-2">Uang Makan / Hari</h5>
-                      <p className="text-md sm:text-lg font-medium text-white italic tracking-tighter">Rp {(selectedSalaryStat.uang_makan ?? 20000).toLocaleString('id-ID')}</p>
-                    </div>
-                    <div>
-                      <h5 className="text-[10px] font-medium uppercase text-white/20 tracking-widest mb-2">Bonus Disiplin / Hari</h5>
-                      <p className="text-md sm:text-lg font-medium text-white italic tracking-tighter">Rp {(selectedSalaryStat.bonus_disiplin ?? 5000).toLocaleString('id-ID')}</p>
-                    </div>
-                    <div>
-                      <h5 className="text-[10px] font-medium uppercase text-white/20 tracking-widest mb-2">Hari Kerja</h5>
-                      <p className="text-md sm:text-lg font-medium text-white italic tracking-tighter">{selectedSalaryStat.hari_kerja || 28} Hari</p>
-                      <p className="text-[8px] font-medium text-emerald-400/80 uppercase tracking-wider mt-1.5 leading-normal max-w-[120px]">
-                        Rumus: {(() => {
-                          const isPKL = (selectedSalaryStat.divisi || selectedSalaryStat.Divisi || '').toUpperCase().includes('PKL');
-                          const jatah = isPKL ? 4 : 3;
-                          let daysInMonth = 30;
-                          const periodStr = selectedSalaryStat.month || selectedSalaryStat.periode || selectedSalaryStat.periode_label || '';
-                          const parts = periodStr.split('-');
-                          if (parts.length >= 2) {
-                            const y = parseInt(parts[0], 10);
-                            const m = parseInt(parts[1], 10);
-                            if (!isNaN(y) && !isNaN(m)) {
-                              daysInMonth = new Date(y, m, 0).getDate();
-                            }
-                          }
-                          return `${daysInMonth} Hari - ${jatah} Hari Jatah Libur`;
-                        })()}
-                      </p>
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2 mb-2">
-                        <h5 className="text-[10px] font-medium uppercase text-amber-400/60 tracking-widest">Hari Izin / Sakit</h5>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const activePeriod = selectedSalaryStat.month || selectedSalaryStat.periode || Array.from(filterMonths)[0] || new Date().toISOString().slice(0, 7);
-                            const defaultDate = activePeriod === new Date().toISOString().slice(0, 7)
-                              ? new Date().toISOString().slice(0, 10)
-                              : `${activePeriod}-01`;
-                            setIzinDialog({
-                              show: true,
-                              isEdit: false,
-                              data: {
-                                tanggal: defaultDate,
-                                keterangan: "Sakit",
-                                nama: selectedSalaryStat.nama || "",
-                                email: selectedSalaryStat.email || ""
+                {!isNonApp ? (
+                  <>
+                    <div className="mb-12 space-y-8">
+                      <h4 className="text-[10px] font-medium uppercase tracking-[0.3em] text-white/40 italic border-b border-white/5 pb-4">Parameter Perhitungan</h4>
+                      
+                      <div className="grid grid-cols-2 gap-8">
+                        <div>
+                          <h5 className="text-[10px] font-medium uppercase text-white/20 tracking-widest mb-2">Gaji Pokok / Bulan</h5>
+                          <p className="text-md sm:text-lg font-medium text-white italic tracking-tighter">Rp {(selectedSalaryStat.gaji_pokok || 2500000).toLocaleString('id-ID')}</p>
+                        </div>
+                        <div>
+                          <h5 className="text-[10px] font-medium uppercase text-white/20 tracking-widest mb-2">Uang Makan / Hari</h5>
+                          <p className="text-md sm:text-lg font-medium text-white italic tracking-tighter">Rp {(selectedSalaryStat.uang_makan ?? 20000).toLocaleString('id-ID')}</p>
+                        </div>
+                        <div>
+                          <h5 className="text-[10px] font-medium uppercase text-white/20 tracking-widest mb-2">Bonus Disiplin / Hari</h5>
+                          <p className="text-md sm:text-lg font-medium text-white italic tracking-tighter">Rp {(selectedSalaryStat.bonus_disiplin ?? 5000).toLocaleString('id-ID')}</p>
+                        </div>
+                        <div>
+                          <h5 className="text-[10px] font-medium uppercase text-white/20 tracking-widest mb-2">Hari Kerja</h5>
+                          <p className="text-md sm:text-lg font-medium text-white italic tracking-tighter">{selectedSalaryStat.hari_kerja || 28} Hari</p>
+                          <p className="text-[8px] font-medium text-emerald-400/80 uppercase tracking-wider mt-1.5 leading-normal max-w-[120px]">
+                            Rumus: {(() => {
+                              const isPKL = (selectedSalaryStat.divisi || selectedSalaryStat.Divisi || '').toUpperCase().includes('PKL');
+                              const jatah = isPKL ? 4 : 3;
+                              let daysInMonth = 30;
+                              const periodStr = selectedSalaryStat.month || selectedSalaryStat.periode || selectedSalaryStat.periode_label || '';
+                              const parts = periodStr.split('-');
+                              if (parts.length >= 2) {
+                                const y = parseInt(parts[0], 10);
+                                const m = parseInt(parts[1], 10);
+                                if (!isNaN(y) && !isNaN(m)) {
+                                  daysInMonth = new Date(y, m, 0).getDate();
+                                }
                               }
-                            });
-                          }}
-                          className="p-1 bg-amber-500/20 text-amber-400 rounded-full hover:bg-amber-500/30 transition-all border border-amber-500/30"
-                          title="Input Izin / Sakit"
-                        >
-                          <Plus size={11} />
-                        </button>
-                      </div>
-                      <p className="text-md sm:text-lg font-medium text-amber-400 italic tracking-tighter">{selectedSalaryStat.hariIzinCount || 0} Hari</p>
-                      {(() => {
-                        const empNameLow = (selectedSalaryStat.nama || '').toLowerCase().trim();
-                        const activePeriod = selectedSalaryStat.month || selectedSalaryStat.periode || Array.from(filterMonths)[0] || '';
-                        const empIzins = hariIzin.filter(hi => {
-                          const hiName = (hi.Nama || hi.nama || '').toLowerCase().trim();
-                          const hiDate = parseSheetDate(hi.tanggal || hi.Tanggal);
-                          return hiName === empNameLow && (!activePeriod || hiDate.startsWith(activePeriod));
-                        });
-                        if (empIzins.length === 0) return null;
-                        return (
-                          <div className="mt-2 space-y-1">
-                            {empIzins.map((iz: any, idx: number) => {
-                              const dStr = parseSheetDate(iz.tanggal || iz.Tanggal);
-                              const ket = iz.keterangan || iz.Keterangan || iz.item || 'Sakit';
-                              return (
-                                <button
-                                  key={idx}
-                                  type="button"
-                                  onClick={() =>
-                                    setIzinDialog({
-                                      show: true,
-                                      isEdit: true,
-                                      data: {
-                                        tanggal: dStr,
-                                        oldTanggal: dStr,
-                                        keterangan: ket,
-                                        nama: selectedSalaryStat.nama || '',
-                                        email: selectedSalaryStat.email || ''
-                                      }
-                                    })
+                              return `${daysInMonth} Hari - ${jatah} Hari Jatah Libur`;
+                            })()}
+                          </p>
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2 mb-2">
+                            <h5 className="text-[10px] font-medium uppercase text-amber-400/60 tracking-widest">Hari Izin / Sakit</h5>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const defaultDate = activeModalPeriod === new Date().toISOString().slice(0, 7)
+                                  ? new Date().toISOString().slice(0, 10)
+                                  : `${activeModalPeriod}-01`;
+                                setIzinDialog({
+                                  show: true,
+                                  isEdit: false,
+                                  data: {
+                                    tanggal: defaultDate,
+                                    keterangan: "Sakit",
+                                    nama: selectedSalaryStat.nama || "",
+                                    email: selectedSalaryStat.email || ""
                                   }
-                                  className="w-full flex items-center justify-between text-left px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 text-[10px] text-amber-300 transition-all"
-                                >
-                                  <span className="truncate">{formatIndoDateShort(dStr)} • {ket}</span>
-                                  <Pencil size={10} className="shrink-0 ml-1 opacity-70" />
-                                </button>
-                              );
-                            })}
+                                });
+                              }}
+                              className="p-1 bg-amber-500/20 text-amber-400 rounded-full hover:bg-amber-500/30 transition-all border border-amber-500/30"
+                              title="Input Izin / Sakit"
+                            >
+                              <Plus size={11} />
+                            </button>
                           </div>
-                        );
-                      })()}
-                    </div>
-                  </div>
+                          <p className="text-md sm:text-lg font-medium text-amber-400 italic tracking-tighter">{selectedSalaryStat.hariIzinCount || 0} Hari</p>
+                          {(() => {
+                            const empNameLow = (selectedSalaryStat.nama || '').toLowerCase().trim();
+                            const empIzins = hariIzin.filter(hi => {
+                              const hiName = (hi.Nama || hi.nama || '').toLowerCase().trim();
+                              const hiDate = parseSheetDate(hi.tanggal || hi.Tanggal);
+                              return hiName === empNameLow && (!activeModalPeriod || hiDate.startsWith(activeModalPeriod));
+                            });
+                            if (empIzins.length === 0) return null;
+                            return (
+                              <div className="mt-2 space-y-1">
+                                {empIzins.map((iz: any, idx: number) => {
+                                  const dStr = parseSheetDate(iz.tanggal || iz.Tanggal);
+                                  const ket = iz.keterangan || iz.Keterangan || iz.item || 'Sakit';
+                                  return (
+                                    <button
+                                      key={idx}
+                                      type="button"
+                                      onClick={() =>
+                                        setIzinDialog({
+                                          show: true,
+                                          isEdit: true,
+                                          data: {
+                                            tanggal: dStr,
+                                            oldTanggal: dStr,
+                                            keterangan: ket,
+                                            nama: selectedSalaryStat.nama || '',
+                                            email: selectedSalaryStat.email || ''
+                                          }
+                                        })
+                                      }
+                                      className="w-full flex items-center justify-between text-left px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 text-[10px] text-amber-300 transition-all"
+                                    >
+                                      <span className="truncate">{formatIndoDateShort(dStr)} • {ket}</span>
+                                      <Pencil size={10} className="shrink-0 ml-1 opacity-70" />
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      </div>
 
-                  <div className="bg-white/5 p-6 rounded-[32px] border border-white/5">
-                    <h5 className="text-[10px] font-medium uppercase text-white/20 tracking-widest mb-3 text-center">Cara Hitung Gaji Harian</h5>
-                    <p className="text-md sm:text-lg font-medium text-white text-center italic tracking-tighter">
-                       Rp {(selectedSalaryStat.gaji_pokok || 2500000).toLocaleString('id-ID')} / {selectedSalaryStat.hari_kerja || 28} = <span className="text-emerald-400">Rp {displayGajiHarian.toLocaleString('id-ID')}</span>
+                      <div className="bg-white/5 p-6 rounded-[32px] border border-white/5">
+                        <h5 className="text-[10px] font-medium uppercase text-white/20 tracking-widest mb-3 text-center">Cara Hitung Gaji Harian</h5>
+                        <p className="text-md sm:text-lg font-medium text-white text-center italic tracking-tighter">
+                           Rp {(selectedSalaryStat.gaji_pokok || 2500000).toLocaleString('id-ID')} / {selectedSalaryStat.hari_kerja || 28} = <span className="text-emerald-400">Rp {displayGajiHarian.toLocaleString('id-ID')}</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* NILAI POINT OMSET */}
+                    <div className="mb-12 space-y-4">
+                       <div className="flex items-center gap-2 mb-4">
+                          <TrendingUp size={14} className="text-emerald-400" />
+                          <h4 className="text-[10px] font-medium uppercase tracking-[0.2em] text-emerald-400 italic">Nilai Point Omset</h4>
+                       </div>
+                       
+                       <div className="grid grid-cols-3 gap-3">
+                          <div className="bg-white/5 p-4 rounded-2xl flex flex-col items-center border border-white/5">
+                             <span className="text-[8px] font-medium text-white/20 mb-2 uppercase">1 - 10</span>
+                             <span className="text-xs font-medium text-white italic tracking-tighter">Rp 5rb/Pt</span>
+                          </div>
+                          <div className="bg-white/5 p-4 rounded-2xl flex flex-col items-center border border-white/5">
+                             <span className="text-[8px] font-medium text-white/20 mb-2 uppercase">11 - 20</span>
+                             <span className="text-xs font-medium text-white italic tracking-tighter">Rp 10rb/Pt</span>
+                          </div>
+                          <div className="bg-white/5 p-4 rounded-2xl flex flex-col items-center border border-white/5">
+                             <span className="text-[8px] font-medium text-white/20 mb-2 uppercase tracking-widest">&gt; 20 PT</span>
+                             <span className="text-xs font-medium text-white italic tracking-tighter">Rp 15rb/Pt 🚀</span>
+                          </div>
+                       </div>
+                       <p className="text-[8px] text-white/20 text-center font-medium tracking-widest uppercase mt-4 italic">1 point didapatkan dari omset kelipatan Rp 500.000/hari</p>
+                    </div>
+                  </>
+                ) : (
+                  <div className="mb-10 p-5 rounded-3xl bg-white/[0.03] border border-white/10 space-y-2">
+                    <h4 className="text-[10px] font-medium uppercase tracking-[0.25em] text-white/45">
+                      Sistem Penggajian Non-Aplikasi
+                    </h4>
+                    <p className="text-xs text-white/70 leading-relaxed">
+                      {isFlat
+                        ? `Karyawan ini menggunakan sistem Bulanan Flat (Rp ${(selectedSalaryStat.gaji_pokok || 0).toLocaleString('id-ID')} / bulan) tanpa absensi aplikasi. Gunakan bagian Potongan atau Kasbon di atas jika ada pengurangan.`
+                        : `Karyawan ini menggunakan sistem Harian (Rp ${displayGajiHarian.toLocaleString('id-ID')} / hari) tanpa absensi aplikasi. Ubah jumlah hari masuk pada kotak Input Hari Masuk di atas, atau tambahkan Potongan / Kasbon bila diperlukan.`}
                     </p>
                   </div>
-                </div>
-
-                {/* NILAI POINT OMSET */}
-                <div className="mb-12 space-y-4">
-                   <div className="flex items-center gap-2 mb-4">
-                      <TrendingUp size={14} className="text-emerald-400" />
-                      <h4 className="text-[10px] font-medium uppercase tracking-[0.2em] text-emerald-400 italic">Nilai Point Omset</h4>
-                   </div>
-                   
-                   <div className="grid grid-cols-3 gap-3">
-                      <div className="bg-white/5 p-4 rounded-2xl flex flex-col items-center border border-white/5">
-                         <span className="text-[8px] font-medium text-white/20 mb-2 uppercase">1 - 10</span>
-                         <span className="text-xs font-medium text-white italic tracking-tighter">Rp 5rb/Pt</span>
-                      </div>
-                      <div className="bg-white/5 p-4 rounded-2xl flex flex-col items-center border border-white/5">
-                         <span className="text-[8px] font-medium text-white/20 mb-2 uppercase">11 - 20</span>
-                         <span className="text-xs font-medium text-white italic tracking-tighter">Rp 10rb/Pt</span>
-                      </div>
-                      <div className="bg-white/5 p-4 rounded-2xl flex flex-col items-center border border-white/5">
-                         <span className="text-[8px] font-medium text-white/20 mb-2 uppercase tracking-widest">&gt; 20 PT</span>
-                         <span className="text-xs font-medium text-white italic tracking-tighter">Rp 15rb/Pt 🚀</span>
-                      </div>
-                   </div>
-                   <p className="text-[8px] text-white/20 text-center font-medium tracking-widest uppercase mt-4 italic">1 point didapatkan dari omset kelipatan Rp 500.000/hari</p>
-                </div>
+                )}
 
                 {/* ACTION BUTTONS */}
                 <div className="pt-6 space-y-4">
@@ -9526,6 +11130,958 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                 </div>
               </div>
             </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* MODAL EDIT PROFIL & STATUS KARYAWAN */}
+      <AnimatePresence>
+        {editingEmployee && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[170] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => !isSavingEmployee && setEditingEmployee(null)}
+          >
+            <motion.div
+              initial={{ y: 40, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 40, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md max-h-[88dvh] overflow-y-auto overscroll-contain bg-[#06211c] border border-white/15 rounded-t-[32px] sm:rounded-[32px] p-6 shadow-2xl space-y-5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[10px] uppercase tracking-[0.2em] text-emerald-400">Kelola Karyawan</p>
+                  <h3 className="text-lg font-medium text-white mt-0.5">{editingEmployee.nama}</h3>
+                  <p className="text-xs text-white/45">{editingEmployee.email}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSavingEmployee}
+                  onClick={() => setEditingEmployee(null)}
+                  className="p-2 rounded-full bg-white/5 hover:bg-white/10 text-white/70"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* STATUS AKTIF / TIDAK AKTIF */}
+              <div className="space-y-2">
+                <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                  Status Karyawan
+                </label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingEmployee((prev) => (prev ? { ...prev, status: 'Aktif', keluar_tgl: '' } : prev))
+                    }
+                    className={`py-3 px-4 rounded-2xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+                      editingEmployee.status === 'Aktif'
+                        ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200 shadow-lg'
+                        : 'bg-white/5 border-white/10 text-white/50 hover:text-white'
+                    }`}
+                  >
+                    <UserCheck size={15} />
+                    <span>Aktif</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingEmployee((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              status: 'Tidak Aktif',
+                              keluar_tgl: prev.keluar_tgl || new Date().toLocaleDateString('en-CA')
+                            }
+                          : prev
+                      )
+                    }
+                    className={`py-3 px-4 rounded-2xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+                      editingEmployee.status === 'Tidak Aktif'
+                        ? 'bg-rose-500/25 border-rose-400 text-rose-200 shadow-lg'
+                        : 'bg-white/5 border-white/10 text-white/50 hover:text-white'
+                    }`}
+                  >
+                    <UserX size={15} />
+                    <span>Tidak Aktif</span>
+                  </button>
+                </div>
+              </div>
+
+              {editingEmployee.status === 'Tidak Aktif' && (
+                <div className="space-y-3 p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] uppercase tracking-widest text-rose-200 font-medium">
+                      Tanggal Non-Aktif / Keluar
+                    </label>
+                    <input
+                      type="date"
+                      value={editingEmployee.keluar_tgl}
+                      onChange={(e) =>
+                        setEditingEmployee((prev) => (prev ? { ...prev, keluar_tgl: e.target.value } : prev))
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-black/40 border border-rose-400/30 text-xs text-white focus:outline-none focus:border-rose-400"
+                    />
+                  </div>
+                  <p className="text-[11px] text-rose-200/85 leading-relaxed">
+                    Karyawan <b>Tidak Aktif</b> otomatis diblokir dari aplikasi (langsung logout) dan tidak tampil di daftar gaji mulai bulan non-aktif ke depan. Riwayat gaji bulan sebelumnya tetap tersimpan.
+                  </p>
+                </div>
+              )}
+
+              {/* SISTEM PENGGAJIAN / TIPE GAJI */}
+              <div className="space-y-2">
+                <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                  Sistem Penggajian
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'Reguler' as TipeGaji, label: 'Reguler', sub: 'Absen App' },
+                      { id: 'Flat' as TipeGaji, label: 'Bulanan Flat', sub: 'Non-App' },
+                      { id: 'Harian' as TipeGaji, label: 'Harian', sub: 'Non-App' }
+                    ]
+                  ).map((opt) => {
+                    const active = editingEmployee.tipe_gaji === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          setEditingEmployee((prev) => (prev ? { ...prev, tipe_gaji: opt.id } : prev))
+                        }
+                        className={`py-2.5 px-2 rounded-2xl border text-center transition-all ${
+                          active
+                            ? opt.id === 'Flat'
+                              ? 'bg-sky-500/25 border-sky-400 text-sky-200 shadow-lg'
+                              : opt.id === 'Harian'
+                              ? 'bg-amber-500/25 border-amber-400 text-amber-200 shadow-lg'
+                              : 'bg-emerald-500/25 border-emerald-400 text-emerald-200 shadow-lg'
+                            : 'bg-white/5 border-white/10 text-white/50 hover:text-white'
+                        }`}
+                      >
+                        <div className="text-[11px] font-semibold leading-tight">{opt.label}</div>
+                        <div className="text-[9px] opacity-70 mt-0.5">{opt.sub}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {editingEmployee.tipe_gaji !== 'Reguler' && (
+                  <p className="text-[10px] text-white/55 leading-relaxed">
+                    {editingEmployee.tipe_gaji === 'Flat'
+                      ? 'Bulanan Flat: tidak perlu absen aplikasi, gaji pokok otomatis cair penuh setiap bulan (bisa dikurangi Potongan/Kasbon).'
+                      : 'Harian: tidak perlu absen aplikasi, HR cukup input jumlah hari masuk di Rincian Gaji setiap bulan.'}
+                  </p>
+                )}
+              </div>
+
+              {/* CABANG */}
+              <div className="space-y-1.5">
+                <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                  Cabang Utama
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {(availableCabang.length > 0 ? availableCabang : ['Pagebangan', 'PCI']).map((br) => (
+                    <button
+                      key={br}
+                      type="button"
+                      onClick={() =>
+                        setEditingEmployee((prev) => (prev ? { ...prev, cabang: br } : prev))
+                      }
+                      className={`px-3 py-2 rounded-xl text-[11px] font-medium border transition-all ${
+                        editingEmployee.cabang.toLowerCase() === br.toLowerCase()
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                          : 'bg-white/5 border-white/10 text-white/55 hover:text-white'
+                      }`}
+                    >
+                      {br}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* JABATAN / DIVISI */}
+              <div className="space-y-2">
+                <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                  Jabatan / Divisi
+                </label>
+                <input
+                  type="text"
+                  value={editingEmployee.jabatan}
+                  onChange={(e) =>
+                    setEditingEmployee((prev) => (prev ? { ...prev, jabatan: e.target.value } : prev))
+                  }
+                  placeholder="Contoh: Stylist, Cuci / OB, atau Parkir"
+                  className="w-full px-4 py-3 rounded-xl bg-black/35 border border-white/10 text-xs text-white placeholder:text-white/30 focus:outline-none focus:border-emerald-400/60"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {['Stylist', 'Therapist', 'Kasir', 'Training', 'PKL', 'Cuci / OB', 'Parkir', 'Manager', 'HR-Hub'].map((role) => {
+                    const currentRoles = editingEmployee.jabatan
+                      .split(',')
+                      .map((r) => r.trim())
+                      .filter(Boolean);
+                    const hasRole = currentRoles.some((r) => r.toLowerCase() === role.toLowerCase());
+                    return (
+                      <button
+                        key={role}
+                        type="button"
+                        onClick={() => {
+                          const nextRoles = hasRole
+                            ? currentRoles.filter((r) => r.toLowerCase() !== role.toLowerCase())
+                            : [...currentRoles, role];
+                          setEditingEmployee((prev) =>
+                            prev ? { ...prev, jabatan: nextRoles.join(', ') } : prev
+                          );
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] border transition-all ${
+                          hasRole
+                            ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                            : 'bg-white/5 border-white/10 text-white/50 hover:text-white'
+                        }`}
+                      >
+                        {hasRole ? '✓ ' : '+ '}
+                        {role}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {editingEmployee.tipe_gaji === 'Reguler' && (
+                <>
+                  {/* JAM KHUSUS */}
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                      Jam Khusus (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={editingEmployee.jam_khusus}
+                      onChange={(e) =>
+                        setEditingEmployee((prev) => (prev ? { ...prev, jam_khusus: e.target.value } : prev))
+                      }
+                      placeholder="Contoh: Full:10:00-20:00 (kosongkan jika jam normal)"
+                      className="w-full px-4 py-3 rounded-xl bg-black/35 border border-white/10 text-xs text-white placeholder:text-white/30 focus:outline-none focus:border-emerald-400/60"
+                    />
+                  </div>
+
+                  {/* ID PEGAWAI KLUTO */}
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                      ID Pegawai Kluto (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={editingEmployee.id_pegawai}
+                      onChange={(e) =>
+                        setEditingEmployee((prev) => (prev ? { ...prev, id_pegawai: e.target.value } : prev))
+                      }
+                      placeholder="ID Pegawai POS Kluto untuk pencocokan komisi"
+                      className="w-full px-4 py-3 rounded-xl bg-black/35 border border-white/10 text-xs text-white placeholder:text-white/30 focus:outline-none focus:border-emerald-400/60"
+                    />
+                  </div>
+                </>
+              )}
+
+              <div className="flex gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={isSavingEmployee}
+                  onClick={() => setEditingEmployee(null)}
+                  className="flex-1 py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/75 text-xs font-medium uppercase tracking-widest"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingEmployee}
+                  onClick={handleSaveEmployee}
+                  className="flex-1 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-[#031a15] text-xs font-bold uppercase tracking-widest shadow-lg disabled:opacity-50"
+                >
+                  {isSavingEmployee ? 'Menyimpan...' : 'Simpan'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* MODAL ATUR GAJI BERTANGGAL BERLAKU + RIWAYAT PERUBAHAN GAJI */}
+      <AnimatePresence>
+        {editingSalaryTarget && (() => {
+          const empSalaryHistory = getEmployeeMasterGajiHistory(editingSalaryTarget);
+          return (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-[170] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+              onClick={() => !isSavingMasterGaji && setEditingSalaryTarget(null)}
+            >
+              <motion.div
+                initial={{ y: 40, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                exit={{ y: 40, opacity: 0 }}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-lg max-h-[88dvh] overflow-y-auto overscroll-contain bg-[#06211c] border border-white/15 rounded-t-[32px] sm:rounded-[32px] p-6 shadow-2xl space-y-5"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-[10px] uppercase tracking-[0.2em] text-emerald-400">Pengaturan Gaji</p>
+                    <h3 className="text-lg font-medium text-white mt-0.5">{editingSalaryTarget.nama}</h3>
+                    <p className="text-xs text-white/45">
+                      {editingSalaryTarget.jabatan} {editingSalaryTarget.email ? `• ${editingSalaryTarget.email}` : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSavingMasterGaji}
+                    onClick={() => setEditingSalaryTarget(null)}
+                    className="p-2 rounded-full bg-white/5 hover:bg-white/10 text-white/70"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+
+                {/* INFO VERSIONING */}
+                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-400/25 flex items-start gap-2.5 text-[11px] text-emerald-100/90 leading-relaxed">
+                  <Info size={15} className="text-emerald-300 shrink-0 mt-0.5" />
+                  <span>
+                    Gaji bulan-bulan <b>sebelum</b> bulan berlaku tetap memakai nominal lama. Bulan berlaku dan bulan-bulan selanjutnya otomatis mengikuti nominal baru ini.
+                  </span>
+                </div>
+
+                {/* FORM GAJI */}
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[10px] uppercase tracking-widest text-white/60 font-medium">
+                      {salaryForm.isEditingExisting
+                        ? `Mengedit Aturan Mulai ${getMonthLabel(salaryForm.old_bulan_berlaku || salaryForm.bulan_berlaku)}`
+                        : 'Tambah / Update Aturan Gaji'}
+                    </label>
+                    {salaryForm.isEditingExisting && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSalaryForm((prev) => ({
+                            ...prev,
+                            bulan_berlaku: new Date().toLocaleDateString('en-CA').slice(0, 7),
+                            old_bulan_berlaku: '',
+                            isEditingExisting: false
+                          }))
+                        }
+                        className="text-[10px] text-emerald-300 hover:text-emerald-200 underline"
+                      >
+                        + Buat Bulan Baru
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium flex items-center gap-1.5">
+                      <Calendar size={12} className="text-emerald-400" />
+                      <span>Gaji Berlaku Mulai (Bulan & Tahun)</span>
+                    </label>
+                    <input
+                      type="month"
+                      value={salaryForm.bulan_berlaku}
+                      onChange={(e) => {
+                        const chosenMonth = e.target.value;
+                        const matched = empSalaryHistory.find((h) => h.bulan_berlaku === chosenMonth);
+                        if (matched) {
+                          setSalaryForm({
+                            bulan_berlaku: chosenMonth,
+                            old_bulan_berlaku: chosenMonth,
+                            gaji_pokok: formatRupiahInput(matched.gaji_pokok),
+                            uang_makan: formatRupiahInput(matched.uang_makan),
+                            bonus_disiplin: formatRupiahInput(matched.bonus_disiplin),
+                            target_omset: formatRupiahInput(matched.target_omset),
+                            isEditingExisting: true
+                          });
+                        } else {
+                          setSalaryForm((prev) => ({
+                            ...prev,
+                            bulan_berlaku: chosenMonth,
+                            old_bulan_berlaku: prev.isEditingExisting ? prev.old_bulan_berlaku : '',
+                            isEditingExisting: false
+                          }));
+                        }
+                      }}
+                      className="w-full px-4 py-3 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-400"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                        {editingSalaryTarget.tipe_gaji === 'Harian'
+                          ? 'Upah Harian (Rp / Hari)'
+                          : editingSalaryTarget.tipe_gaji === 'Flat'
+                          ? 'Gaji Bulanan Flat (Rp / Bulan)'
+                          : 'Gaji Pokok (Rp / Bulan)'}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={salaryForm.gaji_pokok}
+                        onChange={(e) =>
+                          setSalaryForm((prev) => ({ ...prev, gaji_pokok: formatRupiahInput(e.target.value) }))
+                        }
+                        placeholder="0"
+                        className="w-full px-4 py-3 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-400"
+                      />
+                    </div>
+
+                    {editingSalaryTarget.tipe_gaji !== 'Flat' && (
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                          Uang Makan (Rp / Hari){editingSalaryTarget.tipe_gaji === 'Harian' ? ' — Opsional' : ''}
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={salaryForm.uang_makan}
+                          onChange={(e) =>
+                            setSalaryForm((prev) => ({ ...prev, uang_makan: formatRupiahInput(e.target.value) }))
+                          }
+                          placeholder="0"
+                          className="w-full px-4 py-3 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-400"
+                        />
+                      </div>
+                    )}
+
+                    {editingSalaryTarget.tipe_gaji === 'Reguler' && (
+                      <>
+                        <div className="space-y-1.5">
+                          <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                            Bonus Disiplin (Rp / Hari)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={salaryForm.bonus_disiplin}
+                            onChange={(e) =>
+                              setSalaryForm((prev) => ({ ...prev, bonus_disiplin: formatRupiahInput(e.target.value) }))
+                            }
+                            placeholder="0"
+                            className="w-full px-4 py-3 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-400"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                            Target Omset (Rp, 0 = Bebas)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={salaryForm.target_omset}
+                            onChange={(e) =>
+                              setSalaryForm((prev) => ({ ...prev, target_omset: formatRupiahInput(e.target.value) }))
+                            }
+                            placeholder="0"
+                            className="w-full px-4 py-3 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-400"
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isSavingMasterGaji}
+                    onClick={handleSaveMasterGaji}
+                    className="w-full py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-[#031a15] text-xs font-bold uppercase tracking-widest shadow-lg disabled:opacity-50 transition-all"
+                  >
+                    {isSavingMasterGaji
+                      ? 'Menyimpan Gaji...'
+                      : `Simpan Gaji Berlaku Mulai ${getMonthLabel(salaryForm.bulan_berlaku)}`}
+                  </button>
+                </div>
+
+                {/* RIWAYAT PERUBAHAN GAJI */}
+                <div className="pt-3 border-t border-white/10 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-[10px] uppercase tracking-[0.2em] text-white/60 font-semibold">
+                      Riwayat Perubahan Gaji ({empSalaryHistory.length})
+                    </h4>
+                    <span className="text-[10px] text-white/35">Klik baris untuk edit</span>
+                  </div>
+
+                  {empSalaryHistory.length === 0 ? (
+                    <div className="p-4 rounded-2xl bg-black/25 border border-white/5 text-center text-[11px] text-white/45">
+                      Belum ada riwayat di Master Gaji. Simpan form di atas untuk menambahkan aturan pertama.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {empSalaryHistory.map((h) => {
+                        const isSelected = salaryForm.bulan_berlaku === h.bulan_berlaku;
+                        const isConfirmDel = confirmDeleteMasterBulan === h.bulan_berlaku;
+                        return (
+                          <div
+                            key={h.bulan_berlaku}
+                            onClick={() => {
+                              setConfirmDeleteMasterBulan(null);
+                              setSalaryForm({
+                                bulan_berlaku: h.bulan_berlaku,
+                                old_bulan_berlaku: h.bulan_berlaku,
+                                gaji_pokok: formatRupiahInput(h.gaji_pokok),
+                                uang_makan: formatRupiahInput(h.uang_makan),
+                                bonus_disiplin: formatRupiahInput(h.bonus_disiplin),
+                                target_omset: formatRupiahInput(h.target_omset),
+                                isEditingExisting: true
+                              });
+                            }}
+                            className={`p-3.5 rounded-2xl border cursor-pointer transition-all space-y-2 ${
+                              isSelected
+                                ? 'bg-emerald-500/15 border-emerald-400/45'
+                                : 'bg-black/30 border-white/10 hover:border-white/25'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-emerald-300">
+                                Berlaku Mulai {getMonthLabel(h.bulan_berlaku)} ({h.bulan_berlaku})
+                              </span>
+                              <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                {isConfirmDel ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={isSavingMasterGaji}
+                                      onClick={() => handleDeleteMasterGaji(h.bulan_berlaku)}
+                                      className="px-2.5 py-1 rounded-lg bg-rose-500 text-white text-[10px] font-bold"
+                                    >
+                                      Hapus
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteMasterBulan(null)}
+                                      className="px-2 py-1 rounded-lg bg-white/10 text-white/70 text-[10px]"
+                                    >
+                                      Batal
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteMasterBulan(h.bulan_berlaku)}
+                                    title="Hapus aturan gaji bulan ini"
+                                    className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-white/45 hover:text-rose-300 transition-colors"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] text-white/75">
+                              <div>
+                                <span className="text-white/40 block">Pokok</span>
+                                <b>Rp {h.gaji_pokok.toLocaleString('id-ID')}</b>
+                              </div>
+                              <div>
+                                <span className="text-white/40 block">Makan/Hr</span>
+                                <b>Rp {h.uang_makan.toLocaleString('id-ID')}</b>
+                              </div>
+                              <div>
+                                <span className="text-white/40 block">Disiplin/Hr</span>
+                                <b>Rp {h.bonus_disiplin.toLocaleString('id-ID')}</b>
+                              </div>
+                              <div>
+                                <span className="text-white/40 block">Target</span>
+                                <b>{h.target_omset > 0 ? `Rp ${h.target_omset.toLocaleString('id-ID')}` : '-'}</b>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
+      </AnimatePresence>
+
+      {/* MODAL TAMBAH KARYAWAN BARU (FLAT / HARIAN / REGULER) */}
+      <AnimatePresence>
+        {showAddEmployeeModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[175] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => !isAddingEmployee && setShowAddEmployeeModal(false)}
+          >
+            <motion.div
+              initial={{ y: 40, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 40, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md max-h-[88dvh] overflow-y-auto overscroll-contain bg-[#06211c] border border-white/15 rounded-t-[32px] sm:rounded-[32px] p-6 shadow-2xl space-y-5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[10px] uppercase tracking-[0.2em] text-emerald-400">Tambah Anggota Tim</p>
+                  <h3 className="text-lg font-medium text-white mt-0.5">Karyawan Baru</h3>
+                  <p className="text-[11px] text-white/45 mt-0.5">
+                    Cocok untuk staf Non-App (tukang cuci, parkir) maupun Reguler.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isAddingEmployee}
+                  onClick={() => setShowAddEmployeeModal(false)}
+                  className="p-2 rounded-full bg-white/5 hover:bg-white/10 text-white/70"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* PILIH TIPE GAJI */}
+              <div className="space-y-2">
+                <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                  Sistem Penggajian
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'Flat' as TipeGaji, label: 'Bulanan Flat', sub: 'Tanpa Absen App' },
+                      { id: 'Harian' as TipeGaji, label: 'Harian', sub: 'Input Hari/Bln' },
+                      { id: 'Reguler' as TipeGaji, label: 'Reguler', sub: 'Absen Aplikasi' }
+                    ]
+                  ).map((opt) => {
+                    const active = addEmployeeForm.tipe_gaji === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          setAddEmployeeForm((prev) => ({
+                            ...prev,
+                            tipe_gaji: opt.id,
+                            jabatan:
+                              opt.id === 'Harian' && (prev.jabatan === 'Cuci / OB' || !prev.jabatan)
+                                ? 'Parkir'
+                                : opt.id === 'Flat' && (prev.jabatan === 'Parkir' || !prev.jabatan)
+                                ? 'Cuci / OB'
+                                : prev.jabatan
+                          }))
+                        }
+                        className={`py-2.5 px-2 rounded-2xl border text-center transition-all ${
+                          active
+                            ? opt.id === 'Flat'
+                              ? 'bg-sky-500/25 border-sky-400 text-sky-200 shadow-lg'
+                              : opt.id === 'Harian'
+                              ? 'bg-amber-500/25 border-amber-400 text-amber-200 shadow-lg'
+                              : 'bg-emerald-500/25 border-emerald-400 text-emerald-200 shadow-lg'
+                            : 'bg-white/5 border-white/10 text-white/50 hover:text-white'
+                        }`}
+                      >
+                        <div className="text-[11px] font-semibold leading-tight">{opt.label}</div>
+                        <div className="text-[9px] opacity-70 mt-0.5">{opt.sub}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* NAMA */}
+              <div className="space-y-1.5">
+                <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                  Nama Lengkap *
+                </label>
+                <input
+                  type="text"
+                  value={addEmployeeForm.nama}
+                  onChange={(e) => setAddEmployeeForm((prev) => ({ ...prev, nama: e.target.value }))}
+                  placeholder="Contoh: Ibu Siti / Pak Budi"
+                  className="w-full px-4 py-3 rounded-xl bg-black/35 border border-white/15 text-xs text-white placeholder:text-white/30 focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              {/* JABATAN & CABANG */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                    Posisi / Jabatan
+                  </label>
+                  <input
+                    type="text"
+                    value={addEmployeeForm.jabatan}
+                    onChange={(e) => setAddEmployeeForm((prev) => ({ ...prev, jabatan: e.target.value }))}
+                    placeholder="Cuci / OB, Parkir, Stylist..."
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-xs text-white placeholder:text-white/30 focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                    Cabang
+                  </label>
+                  <select
+                    value={addEmployeeForm.cabang}
+                    onChange={(e) => setAddEmployeeForm((prev) => ({ ...prev, cabang: e.target.value }))}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-black/50 border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-400"
+                  >
+                    {(availableCabang.length > 0 ? availableCabang : ['Pagebangan', 'PCI']).map((br) => (
+                      <option key={br} value={br} className="bg-[#06211c] text-white">
+                        {br}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* NOMINAL GAJI AWAL & BERLAKU MULAI */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                    {addEmployeeForm.tipe_gaji === 'Harian'
+                      ? 'Upah Harian (Rp / Hr)'
+                      : addEmployeeForm.tipe_gaji === 'Flat'
+                      ? 'Gaji Flat (Rp / Bln)'
+                      : 'Gaji Pokok (Rp / Bln)'}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={addEmployeeForm.gaji_pokok}
+                    onChange={(e) =>
+                      setAddEmployeeForm((prev) => ({ ...prev, gaji_pokok: formatRupiahInput(e.target.value) }))
+                    }
+                    placeholder={addEmployeeForm.tipe_gaji === 'Harian' ? '50.000' : '1.500.000'}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-xs text-white placeholder:text-white/30 focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                    Berlaku Mulai
+                  </label>
+                  <input
+                    type="month"
+                    value={addEmployeeForm.bulan_berlaku}
+                    onChange={(e) => setAddEmployeeForm((prev) => ({ ...prev, bulan_berlaku: e.target.value }))}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+
+              {addEmployeeForm.tipe_gaji === 'Harian' && (
+                <div className="space-y-1.5">
+                  <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                    Uang Makan / Hari (Opsional, 0 jika tidak ada)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={addEmployeeForm.uang_makan}
+                    onChange={(e) =>
+                      setAddEmployeeForm((prev) => ({ ...prev, uang_makan: formatRupiahInput(e.target.value) }))
+                    }
+                    placeholder="0"
+                    className="w-full px-4 py-2.5 rounded-xl bg-black/35 border border-white/15 text-xs text-white placeholder:text-white/30 focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+              )}
+
+              {addEmployeeForm.tipe_gaji === 'Reguler' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                      Email Login *
+                    </label>
+                    <input
+                      type="email"
+                      value={addEmployeeForm.email}
+                      onChange={(e) => setAddEmployeeForm((prev) => ({ ...prev, email: e.target.value }))}
+                      placeholder="nama@email.com"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-xs text-white placeholder:text-white/30 focus:outline-none focus:border-emerald-400"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                      Password Awal
+                    </label>
+                    <input
+                      type="text"
+                      value={addEmployeeForm.password}
+                      onChange={(e) => setAddEmployeeForm((prev) => ({ ...prev, password: e.target.value }))}
+                      placeholder="Default: 123456"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-xs text-white placeholder:text-white/30 focus:outline-none focus:border-emerald-400"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={isAddingEmployee}
+                  onClick={() => setShowAddEmployeeModal(false)}
+                  className="flex-1 py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/75 text-xs font-medium uppercase tracking-widest"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={isAddingEmployee}
+                  onClick={handleAddEmployee}
+                  className="flex-1 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-[#031a15] text-xs font-bold uppercase tracking-widest shadow-lg disabled:opacity-50"
+                >
+                  {isAddingEmployee ? 'Menyimpan...' : 'Simpan Karyawan'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* MODAL INPUT / EDIT POTONGAN MANUAL */}
+      <AnimatePresence>
+        {potonganDialog.show && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[180] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => !isSubmittingPotongan && setPotonganDialog((prev) => ({ ...prev, show: false }))}
+          >
+            <motion.form
+              onSubmit={handlePotonganSubmit}
+              initial={{ y: 40, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 40, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md max-h-[88dvh] overflow-y-auto overscroll-contain bg-[#06211c] border border-rose-500/25 rounded-t-[32px] sm:rounded-[32px] p-6 shadow-2xl space-y-5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[10px] uppercase tracking-[0.2em] text-rose-400">
+                    {potonganDialog.isEdit ? 'Edit Potongan' : 'Tambah Potongan'}
+                  </p>
+                  <h3 className="text-lg font-medium text-white mt-0.5">{potonganDialog.data.nama}</h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSubmittingPotongan}
+                  onClick={() => setPotonganDialog((prev) => ({ ...prev, show: false }))}
+                  className="p-2 rounded-full bg-white/5 hover:bg-white/10 text-white/70"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="space-y-3.5">
+                <div className="space-y-1.5">
+                  <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                    Tanggal
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={potonganDialog.data.tanggal}
+                    onChange={(e) =>
+                      setPotonganDialog((prev) => ({
+                        ...prev,
+                        data: { ...prev.data, tanggal: e.target.value }
+                      }))
+                    }
+                    className="w-full px-4 py-3 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:outline-none focus:border-rose-400"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                    Alasan / Keterangan Potongan
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={potonganDialog.data.item}
+                    onChange={(e) =>
+                      setPotonganDialog((prev) => ({
+                        ...prev,
+                        data: { ...prev.data, item: e.target.value }
+                      }))
+                    }
+                    placeholder="Contoh: Libur 2 hari, Izin, Denda, dll"
+                    className="w-full px-4 py-3 rounded-xl bg-black/40 border border-white/15 text-xs text-white placeholder:text-white/30 focus:outline-none focus:border-rose-400"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[10px] uppercase tracking-widest text-white/55 font-medium">
+                    Nominal Potongan (Rp)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={potonganDialog.data.nominal}
+                    onChange={(e) =>
+                      setPotonganDialog((prev) => ({
+                        ...prev,
+                        data: { ...prev.data, nominal: formatRupiahInput(e.target.value) }
+                      }))
+                    }
+                    placeholder="50.000"
+                    className="w-full px-4 py-3 rounded-xl bg-black/40 border border-white/15 text-sm font-semibold text-rose-200 placeholder:text-white/30 focus:outline-none focus:border-rose-400"
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={isSubmittingPotongan}
+                  onClick={() => setPotonganDialog((prev) => ({ ...prev, show: false }))}
+                  className="flex-1 py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/75 text-xs font-medium uppercase tracking-widest"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingPotongan}
+                  className="flex-1 py-3 rounded-2xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-bold uppercase tracking-widest shadow-lg disabled:opacity-50"
+                >
+                  {isSubmittingPotongan ? 'Menyimpan...' : 'Simpan Potongan'}
+                </button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* FLOATING TOAST NOTIFIKASI GLOBAL (TAMPIL DI SEMUA TAB & DI ATAS MODAL) */}
+      <AnimatePresence>
+        {karyawanToast && (
+          <motion.div
+            initial={{ opacity: 0, y: -16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -16 }}
+            className="fixed top-4 left-1/2 -translate-x-1/2 z-[220] w-[calc(100%-2rem)] max-w-md pointer-events-auto"
+          >
+            <div
+              className={`p-3.5 rounded-2xl border backdrop-blur-xl shadow-2xl text-xs font-medium flex items-center gap-2.5 ${
+                karyawanToast.type === 'success'
+                  ? 'bg-[#062b22]/95 border-emerald-400/40 text-emerald-100'
+                  : 'bg-[#2c0b12]/95 border-rose-400/40 text-rose-100'
+              }`}
+            >
+              {karyawanToast.type === 'success' ? (
+                <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
+              ) : (
+                <AlertTriangle size={15} className="text-rose-400 shrink-0" />
+              )}
+              <span className="flex-1">{karyawanToast.text}</span>
+              <button onClick={() => setKaryawanToast(null)} className="text-white/50 hover:text-white">
+                <X size={14} />
+              </button>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

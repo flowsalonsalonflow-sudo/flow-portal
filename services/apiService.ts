@@ -834,6 +834,113 @@ export const api = {
     return await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ ...data, type: 'delete_komisi_tambahan' }) });
   },
 
+  updateEmployee: async (data: {
+    email?: string;
+    nama?: string;
+    status?: 'Aktif' | 'Tidak Aktif';
+    keluar_tgl?: string;
+    jabatan?: string;
+    jam_khusus?: string;
+    id_pegawai?: string;
+    tipe_gaji?: 'Reguler' | 'Flat' | 'Harian';
+    cabang?: string;
+  }) => {
+    return await fetchWithTimeout(GAS_URL, {
+      method: 'POST',
+      body: JSON.stringify({ ...data, type: 'update_employee' })
+    });
+  },
+
+  addEmployee: async (data: {
+    nama: string;
+    email?: string;
+    password?: string;
+    jabatan?: string;
+    cabang?: string;
+    id_pegawai?: string;
+    tipe_gaji: 'Reguler' | 'Flat' | 'Harian';
+    masuk_tgl?: string;
+    bulan_berlaku?: string;
+    gaji_pokok?: number;
+    uang_makan?: number;
+    bonus_disiplin?: number;
+    target_omset?: number;
+  }) => {
+    return await fetchWithTimeout(GAS_URL, {
+      method: 'POST',
+      body: JSON.stringify({ ...data, type: 'add_employee' })
+    });
+  },
+
+  submitPotongan: async (data: {
+    email?: string;
+    nama: string;
+    tanggal: string;
+    item: string;
+    nominal: number;
+    isEdit?: boolean;
+    oldData?: { tanggal: string; item: string; nominal: number };
+  }) => {
+    return await fetchWithTimeout(GAS_URL, {
+      method: 'POST',
+      body: JSON.stringify({ ...data, type: 'submit_potongan' })
+    });
+  },
+
+  deletePotongan: async (data: {
+    email?: string;
+    nama: string;
+    tanggal: string;
+    item: string;
+    nominal: number;
+  }) => {
+    return await fetchWithTimeout(GAS_URL, {
+      method: 'POST',
+      body: JSON.stringify({ ...data, type: 'delete_potongan' })
+    });
+  },
+
+  upsertHarianManual: async (data: {
+    email?: string;
+    nama: string;
+    periode: string;
+    hari_masuk: number;
+    catatan?: string;
+  }) => {
+    return await fetchWithTimeout(GAS_URL, {
+      method: 'POST',
+      body: JSON.stringify({ ...data, type: 'upsert_harian_manual' })
+    });
+  },
+
+  upsertMasterGaji: async (data: {
+    email?: string;
+    nama: string;
+    id_pegawai?: string;
+    bulan_berlaku: string;
+    old_bulan_berlaku?: string;
+    gaji_pokok: number;
+    uang_makan: number;
+    bonus_disiplin: number;
+    target_omset: number;
+  }) => {
+    return await fetchWithTimeout(GAS_URL, {
+      method: 'POST',
+      body: JSON.stringify({ ...data, type: 'upsert_master_gaji' })
+    });
+  },
+
+  deleteMasterGaji: async (data: {
+    email?: string;
+    nama: string;
+    bulan_berlaku: string;
+  }) => {
+    return await fetchWithTimeout(GAS_URL, {
+      method: 'POST',
+      body: JSON.stringify({ ...data, type: 'delete_master_gaji' })
+    });
+  },
+
   kirimTugas: async (data: any) => {
     return await fetchWithTimeout(GAS_URL, { method: 'POST', body: JSON.stringify({ ...data, type: 'tugas' }) });
   },

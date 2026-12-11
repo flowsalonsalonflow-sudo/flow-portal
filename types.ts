@@ -24,7 +24,41 @@ export interface User {
   Timestamp?: string;
   keluar_tgl?: string;
   Keluar_Tgl?: string;
+  status?: string;
+  Status?: string;
+  is_inactive?: boolean;
+  tipe_gaji?: 'Reguler' | 'Flat' | 'Harian' | string;
+  Tipe_Gaji?: string;
+  cabang?: string;
 }
+
+export type TipeGaji = 'Reguler' | 'Flat' | 'Harian';
+
+export const normalizeTipeGaji = (val: any): TipeGaji => {
+  const s = String(val ?? '').toLowerCase().trim();
+  if (s === 'flat' || s === 'bulanan' || s === 'bulanan flat' || s === 'bulanan_flat' || s === 'tetap') {
+    return 'Flat';
+  }
+  if (s === 'harian' || s === 'daily' || s === 'harian manual' || s === 'harian_manual') {
+    return 'Harian';
+  }
+  return 'Reguler';
+};
+
+export const isStatusInactive = (statusVal: any): boolean => {
+  const s = String(statusVal ?? '').toLowerCase().trim();
+  return (
+    s === 'tidak aktif' ||
+    s === 'non-aktif' ||
+    s === 'nonaktif' ||
+    s === 'non aktif' ||
+    s === 'inactive' ||
+    s === 'resign' ||
+    s === 'keluar' ||
+    s === 'false' ||
+    s === '0'
+  );
+};
 
 export interface Task {
   jenis: 'Harian' | 'Mingguan' | 'Bulanan';

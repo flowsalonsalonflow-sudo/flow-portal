@@ -12,7 +12,7 @@ import { HRHub } from './pages/HRHub';
 import { Login } from './pages/Login';
 import { Layout } from './components/Layout';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
-import { User, canAccessHRHub } from './types';
+import { User, canAccessHRHub, isStatusInactive } from './types';
 import { MOCK_MATERI } from './constants';
 import { api } from './services/apiService';
 import { safeSetItem, safeGetItem, safeRemoveItem } from './services/storageHelper';
@@ -113,6 +113,7 @@ const App: React.FC = () => {
   const [materiOfTheDay, setMateriOfTheDay] = useState<any>(null);
   const [isInitialLoading, setIsInitialLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [inactiveNotice, setInactiveNotice] = useState<string | null>(null);
   const [attendanceActiveTab, setAttendanceActiveTab] = useState<'absen' | 'laporan'>('absen');
 
   const handleNavigate = (page: any) => {
@@ -137,8 +138,13 @@ const App: React.FC = () => {
       try {
         const u = JSON.parse(saved);
         if (u && u.email) {
-          setUser(u);
-          fetchGlobalData(u.email);
+          if (u.is_inactive || isStatusInactive(u.status ?? u.Status)) {
+            safeRemoveItem('flow_user');
+            setInactiveNotice('Akun Anda sudah tidak aktif. Silakan hubungi HR.');
+          } else {
+            setUser(u);
+            fetchGlobalData(u.email);
+          }
         } else {
           safeRemoveItem('flow_user');
         }
@@ -171,6 +177,20 @@ const App: React.FC = () => {
       api.syncAttendanceOutbox(email).catch(() => {});
       const data = await api.getInitialData(email);
       if (data) {
+        const isInactiveNow = Boolean(
+          data.accountInactive ||
+          data.userProfile?.is_inactive ||
+          isStatusInactive(data.userProfile?.status ?? data.userProfile?.Status)
+        );
+        if (isInactiveNow) {
+          safeRemoveItem('flow_user');
+          safeRemoveItem(`flow_initial_data_cache_${email.toLowerCase().trim()}`);
+          setUser(null);
+          setDynamicData(null);
+          setCurrentPage(Page.Dashboard);
+          setInactiveNotice('Akun Anda sudah tidak aktif. Silakan hubungi HR.');
+          return;
+        }
         if (data.userProfile) {
           setUser((prev) => {
             const u = prev ? { ...prev, ...data.userProfile } : data.userProfile;
@@ -238,6 +258,7 @@ const App: React.FC = () => {
   };
 
   const handleLogin = (userData: User) => {
+    setInactiveNotice(null);
     setUser(userData);
     safeSetItem('flow_user', JSON.stringify(userData));
     fetchGlobalData(userData.email);
@@ -260,7 +281,7 @@ const App: React.FC = () => {
     return (
       <>
         <PWAInstallBanner />
-        <Login onLogin={handleLogin} />
+        <Login onLogin={handleLogin} initialNotice={inactiveNotice} />
       </>
     );
   }

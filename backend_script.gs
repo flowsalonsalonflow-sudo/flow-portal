@@ -103,6 +103,13 @@ function doPost(e){
       case "delete_komisi_tambahan": return deleteKomisiTambahan(p);
       case "sync_pos_kluto": return syncPosKluto(p);
       case "deduplicate_pos_kluto": return deduplicatePosKluto(p);
+      case "update_employee": return updateEmployee(p);
+      case "add_employee": return addEmployee(p);
+      case "upsert_master_gaji": return upsertMasterGaji(p);
+      case "delete_master_gaji": return deleteMasterGaji(p);
+      case "submit_potongan": return submitPotongan(p);
+      case "delete_potongan": return deletePotongan(p);
+      case "upsert_harian_manual": return upsertHarianManual(p);
       default: return response({ status:"error", message:"Post type invalid" });
     }
   }catch(err){
@@ -123,6 +130,55 @@ function getEmployeeOutDate(emp) {
   return emp.keluar_tgl || emp.Keluar_Tgl || emp.resign_date || emp.Resign_Date || "";
 }
 
+function getEmployeeStatusBackend(emp) {
+  if (!emp) return "Aktif";
+  const raw = String(
+    emp.status !== undefined ? emp.status :
+    emp.Status !== undefined ? emp.Status :
+    emp.status_aktif !== undefined ? emp.status_aktif :
+    emp.Status_Aktif !== undefined ? emp.Status_Aktif :
+    emp.aktif !== undefined ? emp.aktif :
+    emp.Aktif !== undefined ? emp.Aktif :
+    ""
+  ).toLowerCase().trim();
+  if (
+    raw === "tidak aktif" ||
+    raw === "non-aktif" ||
+    raw === "nonaktif" ||
+    raw === "non aktif" ||
+    raw === "inactive" ||
+    raw === "resign" ||
+    raw === "keluar" ||
+    raw === "false" ||
+    raw === "0"
+  ) {
+    return "Tidak Aktif";
+  }
+  return "Aktif";
+}
+
+function isEmployeeInactiveBackend(emp) {
+  return getEmployeeStatusBackend(emp) === "Tidak Aktif";
+}
+
+function getEmployeeTipeGajiBackend(emp) {
+  if (!emp) return "Reguler";
+  const raw = String(
+    emp.tipe_gaji !== undefined ? emp.tipe_gaji :
+    emp.Tipe_Gaji !== undefined ? emp.Tipe_Gaji :
+    emp.tipe !== undefined ? emp.tipe :
+    emp.sistem_gaji !== undefined ? emp.sistem_gaji :
+    ""
+  ).toLowerCase().trim();
+  if (raw === "flat" || raw === "bulanan" || raw === "bulanan flat" || raw === "bulanan_flat" || raw === "tetap") {
+    return "Flat";
+  }
+  if (raw === "harian" || raw === "daily" || raw === "harian manual" || raw === "harian_manual") {
+    return "Harian";
+  }
+  return "Reguler";
+}
+
 function loginUser(e){
   const email = (e.parameter.email || "").toLowerCase().trim();
   const pass  = (e.parameter.pass || "").toString();
@@ -135,11 +191,28 @@ function loginUser(e){
 
   if(!user) return response({ status:"error", message:"Email atau Password salah" });
 
+  if (isEmployeeInactiveBackend(user)) {
+    return response({
+      status: "error",
+      inactive: true,
+      message: "Akun Anda sudah tidak aktif. Silakan hubungi HR."
+    });
+  }
+
+  if (getEmployeeTipeGajiBackend(user) !== "Reguler") {
+    return response({
+      status: "error",
+      inactive: true,
+      message: "Akun ini terdaftar sebagai karyawan Non-Aplikasi. Silakan hubungi HR."
+    });
+  }
+
   const empJoinDate = getEmployeeJoinDate(user);
   const empOutDate = getEmployeeOutDate(user);
 
   return response({
     status:"sukses",
+    employeeStatus: getEmployeeStatusBackend(user),
     id_pegawai: user.id_pegawai || user.id_pos || user.idpegawai || user.idpos || user.id || user.nik || user["ID Pegawai"] || user["ID POS"] || "",
     nama:user.nama || "",
     email:user.email || "",
@@ -186,12 +259,15 @@ function getInitialData(e){
   let lastLog = null;
 
   let joinDate = null;
+  let accountInactive = false;
 
   if(email){
     const emp = getUserByEmail(email);
     if(emp){
       joinDate = getEmployeeJoinDate(emp) || null;
       const outDate = getEmployeeOutDate(emp) || "";
+      const empStatus = getEmployeeStatusBackend(emp);
+      accountInactive = empStatus === "Tidak Aktif";
       userProfile = {
         id_pegawai: emp.id_pegawai || emp.id_pos || emp.idpegawai || emp.idpos || emp.id || emp.nik || emp["ID Pegawai"] || emp["ID POS"] || "",
         nama:emp.nama || "", email:emp.email || "", jabatan:emp.jabatan || "",
@@ -200,7 +276,9 @@ function getInitialData(e){
         joinDate: joinDate || "",
         join_date: joinDate || "",
         timestamp: joinDate || "",
-        keluar_tgl: outDate
+        keluar_tgl: outDate,
+        status: empStatus,
+        is_inactive: accountInactive
       };
     }
 
@@ -230,6 +308,7 @@ function getInitialData(e){
 
   const hkLibur = getHariKhususAndLiburData();
   return response({
+    accountInactive: accountInactive,
     userProfile:userProfile, joinDate: joinDate, lastLog: lastLog, materiList:getSheetData("Materi"),
     sop:getSheetData("SOP"), pesanManager:getLatestPesan(), tugasDef:getSheetData("TugasDef"),
     lokasi:getSheetData("Lokasi"), tips:getSheetData("Tips"), 
@@ -565,6 +644,18 @@ function getAllSalaryData(e) {
     console.error("Gagal mengambil data Komisi Tambahan: " + err.toString());
   }
   const kasbonRaw = getSheetData("Kasbon");
+  let potonganRaw = [];
+  try {
+    potonganRaw = getSheetData("Potongan");
+  } catch (err) {
+    console.warn("Sheet Potongan belum ada:", err.toString());
+  }
+  let harianManualRaw = [];
+  try {
+    harianManualRaw = getSheetData("Harian_Manual");
+  } catch (err) {
+    console.warn("Sheet Harian_Manual belum ada:", err.toString());
+  }
   const pointRaw = getSheetData("Point");
   const importKomisiRaw = getSheetData("Import Komisi");
   const transferRaw = getSheetData("Transfer_Gaji");
@@ -624,7 +715,7 @@ function getAllSalaryData(e) {
     const isPKL = empRoles.some(r => r.indexOf("pkl") !== -1) || (user.divisi || user.Divisi || user.DIVISI || user.Divisi_ || "").toString().toLowerCase().indexOf("pkl") !== -1;
     const isStylist = empRoles.some(r => r === "stylist");
 
-    const userSalaries = masterGaji.filter(r => {
+    const allUserSalaries = masterGaji.filter(r => {
       const rEmail = (r.email || r.Email || "").toLowerCase().trim();
       const rNama = (r.nama || r.Nama || r.karyawan || "").toLowerCase().trim();
       const rId = String(r.id_pegawai || r.idpegawai || r.id_pos || r.idpos || r.id || r.nik || r["ID Pegawai"] || r["Id Pegawai"] || r["ID_Pegawai"] || r["ID"] || "").trim();
@@ -634,16 +725,30 @@ function getAllSalaryData(e) {
       else if (currentUPosId && rId) isUser = (rId === currentUPosId);
       else if (rId && allEmployeeIds.includes(rId) && rId !== currentUPosId) isUser = false;
       else if (currentUName && isEmployeeNameMatch(rNama, currentUName, allEmployeeNames)) isUser = true;
-      if (!isUser) return false;
-
-      const pVal = r.bulan_berlaku || r.Bulan_Berlaku || r.Periode || r.periode || r.bulan || r.Bulan || "";
-      const p = parseToYYYYMM(pVal);
-      return p && p <= targetP;
+      return isUser;
     }).sort((a, b) => {
       const pa = parseToYYYYMM(a.bulan_berlaku || a.Bulan_Berlaku || a.Periode || a.periode || a.bulan || a.Bulan || "") || "";
       const pb = parseToYYYYMM(b.bulan_berlaku || b.Bulan_Berlaku || b.Periode || b.periode || b.bulan || b.Bulan || "") || "";
       return pb.localeCompare(pa);
     });
+
+    const userSalaries = allUserSalaries.filter(r => {
+      const pVal = r.bulan_berlaku || r.Bulan_Berlaku || r.Periode || r.periode || r.bulan || r.Bulan || "";
+      const p = parseToYYYYMM(pVal);
+      return p && p <= targetP;
+    });
+
+    const effectiveSalarySince = userSalaries.length > 0
+      ? (parseToYYYYMM(userSalaries[0].bulan_berlaku || userSalaries[0].Bulan_Berlaku || userSalaries[0].Periode || userSalaries[0].periode || userSalaries[0].bulan || userSalaries[0].Bulan || "") || "")
+      : "";
+
+    const formattedSalaryHistory = allUserSalaries.map(r => ({
+      bulan_berlaku: parseToYYYYMM(r.bulan_berlaku || r.Bulan_Berlaku || r.Periode || r.periode || r.bulan || r.Bulan || "") || "",
+      gaji_pokok: cleanNumBackend(r.gaji_pokok || r.Gaji_Pokok || r.gaji || r.Gaji || 0),
+      uang_makan: cleanNumBackend(r.uang_makan || r.Uang_Makan || 0),
+      bonus_disiplin: cleanNumBackend(r.bonus_disiplin || r.Bonus_Disiplin || 0),
+      target_omset: cleanNumBackend(r.target_omset || r.Target_Omset || r["Target Omset"] || r["target omset"] || 0)
+    })).filter(r => r.bulan_berlaku);
 
     const cleanNum = cleanNumBackend;
 
@@ -967,11 +1072,57 @@ function getAllSalaryData(e) {
     }));
     const totalTransferred = userTransferItems.reduce((acc, curr) => acc + curr.nominal, 0);
 
+    const userPotonganItems = (potonganRaw || []).filter(r => {
+      const rEmail = (r.email || r.user_email || "").toLowerCase().trim();
+      const rNama = (r.nama || r.nama_karyawan || r.karyawan || "").toLowerCase().trim();
+      const rId = String(r.id_pegawai || r.idpegawai || r.id_pos || r.idpos || r.id || r.nik || r["ID Pegawai"] || r["Id Pegawai"] || r["ID_Pegawai"] || r["ID"] || "").trim();
+      const rPeriodeVal = r.tanggal || r.tgl || r.date || r.Date || r.periode || r.bulan_berlaku || r.bulan || r.waktu || "";
+
+      let isUser = false;
+      if (email && rEmail === email) isUser = true;
+      else if (currentUPosId && rId) isUser = (rId === currentUPosId);
+      else if (rId && allEmployeeIds.includes(rId) && rId !== currentUPosId) isUser = false;
+      else if (currentUName && isEmployeeNameMatch(rNama, currentUName, allEmployeeNames)) isUser = true;
+      return isUser && parseToYYYYMM(rPeriodeVal) === targetP;
+    }).map(r => ({
+      item: r.keterangan || r.item || r.deskripsi || "Potongan",
+      tanggal: r.tanggal || r.waktu || r.date || targetP,
+      nominal: cleanNum(r.nominal || r.potongan || r.jumlah || 0)
+    }));
+    const totalPotongan = userPotonganItems.reduce((acc, curr) => acc + curr.nominal, 0);
+
+    const tipeGaji = getEmployeeTipeGajiBackend(user);
+    let hariMasukManual = 0;
+    if (harianManualRaw && harianManualRaw.length > 0) {
+      const matchedHarian = harianManualRaw.filter(r => {
+        const rEmail = (r.email || r.Email || "").toLowerCase().trim();
+        const rNama = (r.nama || r.Nama || r.karyawan || "").toLowerCase().trim();
+        const rPer = parseToYYYYMM(r.periode || r.Periode || r.bulan || r.Bulan || "");
+        const isUser = (email && rEmail === email) || (currentUName && rNama && (rNama === currentUName || isEmployeeNameMatch(rNama, currentUName, allEmployeeNames)));
+        return isUser && rPer === targetP;
+      });
+      if (matchedHarian.length > 0) {
+        const lastH = matchedHarian[matchedHarian.length - 1];
+        hariMasukManual = cleanNum(lastH.hari_masuk || lastH.Hari_Masuk || lastH.hari || lastH.jumlah_hari || 0);
+      }
+    }
+
     const potonganWeekend = stats.liburWeekend * gajiHarian;
     const potongan12Weekday = stats.setengahHariWeekday * (gajiHarian / 2);
     const potongan12Weekend = stats.setengahHariWeekend * gajiHarian;
 
-    const gajiAktual = (pendapatanKehadiran + pendapatanDisiplin + pendapatanUangMakan + totalKomisi + totalKomisiTambahan + payoutKomisiLayanan + payoutKomisiProduk + pointRp + bonusAbsen) - (potonganWeekend + potongan12Weekday + potongan12Weekend);
+    let gajiAktual = 0;
+    let effectiveGajiHarian = Math.round(gajiHarian);
+    if (tipeGaji === "Flat") {
+      gajiAktual = (g_pokok + totalKomisi + totalKomisiTambahan + payoutKomisiLayanan + payoutKomisiProduk + pointRp) - totalPotongan;
+      effectiveGajiHarian = Math.round(gajiHarian);
+    } else if (tipeGaji === "Harian") {
+      const upahPerHari = g_pokok + u_makan;
+      gajiAktual = (hariMasukManual * upahPerHari + totalKomisi + totalKomisiTambahan + payoutKomisiLayanan + payoutKomisiProduk + pointRp) - totalPotongan;
+      effectiveGajiHarian = Math.round(g_pokok);
+    } else {
+      gajiAktual = (pendapatanKehadiran + pendapatanDisiplin + pendapatanUangMakan + totalKomisi + totalKomisiTambahan + payoutKomisiLayanan + payoutKomisiProduk + pointRp + bonusAbsen) - (potonganWeekend + potongan12Weekday + potongan12Weekend + totalPotongan);
+    }
 
     const formattedImportKomisi = userImportKomisi.map(r => {
       const omzetNetto = cleanNum(r.omzet_netto || r.omset_netto || r.Omzet_Netto || r.Omset_Netto || r["Omzet Netto"] || 0);
@@ -1016,15 +1167,21 @@ function getAllSalaryData(e) {
 
     return {
       nama: user.nama, email: email, jabatan: user.jabatan, cabang: resolvedCabang,
+      id_pegawai: currentUPosId,
+      status: getEmployeeStatusBackend(user),
+      tipe_gaji: tipeGaji,
+      hari_masuk_manual: hariMasukManual,
       joinDate: joinDateStr, join_date: joinDateStr, timestamp: joinDateStr, keluar_tgl: outDateStr,
-      gaji_pokok: g_pokok, gaji_harian: Math.round(gajiHarian),
+      gaji_pokok: g_pokok, gaji_harian: effectiveGajiHarian,
       target_omset: target_omset,
-      hadir: totalKehadiran, disiplin: stats.hadirDisiplin, telat: stats.hadirTelatWeekday + stats.hadirTelatWeekend,
-      telat_weekday: stats.hadirTelatWeekday, telat_weekend: stats.hadirTelatWeekend,
+      effective_salary_since: effectiveSalarySince,
+      salary_history: formattedSalaryHistory,
+      hadir: tipeGaji === "Harian" ? hariMasukManual : totalKehadiran, disiplin: tipeGaji === "Reguler" ? stats.hadirDisiplin : 0, telat: tipeGaji === "Reguler" ? (stats.hadirTelatWeekday + stats.hadirTelatWeekend) : 0,
+      telat_weekday: tipeGaji === "Reguler" ? stats.hadirTelatWeekday : 0, telat_weekend: tipeGaji === "Reguler" ? stats.hadirTelatWeekend : 0,
       uang_makan: u_makan, bonus_disiplin: b_disiplin,
-      setengah_hari_weekday: stats.setengahHariWeekday,
-      setengah_hari_weekend: stats.setengahHariWeekend,
-      libur_krusial: stats.liburWeekend,
+      setengah_hari_weekday: tipeGaji === "Reguler" ? stats.setengahHariWeekday : 0,
+      setengah_hari_weekend: tipeGaji === "Reguler" ? stats.setengahHariWeekend : 0,
+      libur_krusial: tipeGaji === "Reguler" ? stats.liburWeekend : 0,
       total_point: pt_total, point_rp: pointRp,
       total_komisi: totalKomisi + totalKomisiTambahan + payoutKomisiLayanan + payoutKomisiProduk,
       komisi_manual: totalKomisi,
@@ -1044,10 +1201,11 @@ function getAllSalaryData(e) {
       target_layanan_val: user._computedTargetLayananVal || 0,
       total_komisi_layanan_raw: user._computedTotalKomisiLayananRaw || 0,
       _hasFullDetails: true,
+      total_potongan: totalPotongan, potongan_list: userPotonganItems,
       total_kasbon: totalKasbon, kasbon_list: userKasbonItems,
       total_transferred: totalTransferred,
       transfer_list: userTransferItems,
-      bonus_absen: bonusAbsen,
+      bonus_absen: tipeGaji === "Reguler" ? bonusAbsen : 0,
       gaji_aktual: Math.round(gajiAktual), sisa_gaji: Math.round(gajiAktual - totalKasbon),
       periode: targetP,
       hari_kerja: empHariKerjaStandar,
@@ -1541,13 +1699,68 @@ function getAllHistory(){
   const hkLibur = getHariKhususAndLiburData();
   const izinRaw = getSheetData("Izin");
   const transfersRaw = getSheetData("Transfer_Gaji");
+  let masterGajiFormatted = [];
+  try {
+    const mgRaw = getSheetData("Master_Gaji");
+    masterGajiFormatted = mgRaw.map(r => ({
+      email: (r.email || r.Email || "").toString().toLowerCase().trim(),
+      nama: (r.nama || r.Nama || r.karyawan || "").toString().trim(),
+      id_pegawai: String(r.id_pegawai || r.idpegawai || r.id_pos || r.idpos || r["ID Pegawai"] || "").trim(),
+      bulan_berlaku: parseToYYYYMM(r.bulan_berlaku || r.Bulan_Berlaku || r.Periode || r.periode || r.bulan || r.Bulan || "") || "",
+      gaji_pokok: cleanNumBackend(r.gaji_pokok || r.Gaji_Pokok || r.gaji || r.Gaji || 0),
+      uang_makan: cleanNumBackend(r.uang_makan || r.Uang_Makan || 0),
+      bonus_disiplin: cleanNumBackend(r.bonus_disiplin || r.Bonus_Disiplin || 0),
+      target_omset: cleanNumBackend(r.target_omset || r.Target_Omset || r["Target Omset"] || r["target omset"] || 0)
+    })).filter(r => r.bulan_berlaku && (r.email || r.nama));
+  } catch (mgErr) {
+    console.warn("Master_Gaji fetch warning:", mgErr.toString());
+  }
+
+  let potonganFormatted = [];
+  try {
+    const potRaw = getSheetData("Potongan");
+    potonganFormatted = (potRaw || []).map(r => ({
+      email: (r.email || r.Email || r.user_email || "").toString().toLowerCase().trim(),
+      nama: (r.nama || r.Nama || r.karyawan || "").toString().trim(),
+      tanggal: toKlutoDateKeyBackend(r.tanggal || r.Tanggal || r.waktu || r.date || "") || String(r.tanggal || ""),
+      periode: parseToYYYYMM(r.tanggal || r.Tanggal || r.periode || r.bulan || "") || "",
+      item: (r.keterangan || r.Keterangan || r.item || r.Item || "Potongan").toString().trim(),
+      nominal: cleanNumBackend(r.nominal || r.Nominal || r.potongan || r.jumlah || 0)
+    })).filter(r => (r.email || r.nama) && r.nominal > 0);
+  } catch (potErr) {
+    console.warn("Potongan fetch warning:", potErr.toString());
+  }
+
+  let harianManualFormatted = [];
+  try {
+    const hmRaw = getSheetData("Harian_Manual");
+    harianManualFormatted = (hmRaw || []).map(r => ({
+      email: (r.email || r.Email || "").toString().toLowerCase().trim(),
+      nama: (r.nama || r.Nama || r.karyawan || "").toString().trim(),
+      periode: parseToYYYYMM(r.periode || r.Periode || r.bulan || r.Bulan || "") || "",
+      hari_masuk: cleanNumBackend(r.hari_masuk || r.Hari_Masuk || r.hari || r.jumlah_hari || 0),
+      catatan: (r.catatan || r.Catatan || r.keterangan || "").toString().trim()
+    })).filter(r => r.periode && (r.email || r.nama));
+  } catch (hmErr) {
+    console.warn("Harian_Manual fetch warning:", hmErr.toString());
+  }
+
+  const enrichedUsers = users.map(u => {
+    const st = getEmployeeStatusBackend(u);
+    const tg = getEmployeeTipeGajiBackend(u);
+    return Object.assign({}, u, { status: st, Status: st, tipe_gaji: tg, Tipe_Gaji: tg });
+  });
+
   return response({ 
-    employees: users, 
+    employees: enrichedUsers, 
     history: history,
     hariKhusus: hkLibur.hariKhusus,
     hariLibur: hkLibur.hariLibur,
     hariIzin: izinRaw,
-    transfers: transfersRaw
+    transfers: transfersRaw,
+    masterGaji: masterGajiFormatted,
+    potongan: potonganFormatted,
+    harianManual: harianManualFormatted
   });
 }
 
@@ -1681,6 +1894,23 @@ function updateAbsen(p) {
  ABSEN & CHECKLIST
 *****************************************************************/
 function submitAbsen(p){
+  try {
+    const targetEmailCheck = (p.email || "").toString().toLowerCase().trim();
+    const targetNamaCheck = (p.nama || "").toString().toLowerCase().trim();
+    const allUsersCheck = getSheetData("Karyawan");
+    const matchedUserCheck = allUsersCheck.find(u =>
+      (targetEmailCheck && (u.email || "").toString().toLowerCase().trim() === targetEmailCheck) ||
+      (targetNamaCheck && (u.nama || "").toString().toLowerCase().trim() === targetNamaCheck)
+    );
+    if (matchedUserCheck && isEmployeeInactiveBackend(matchedUserCheck)) {
+      return response({
+        status: "error",
+        inactive: true,
+        message: "Akun Anda sudah tidak aktif. Silakan hubungi HR."
+      });
+    }
+  } catch (stErr) {}
+
   let rowDate = new Date();
   if (p.timestamp) {
     try {
@@ -3317,6 +3547,541 @@ function deduplicatePosKluto(p) {
       removedProduk: removedProduk,
       totalProdukAfter: totalProdukAfter
     });
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
+}
+
+/*****************************************************************
+ UPDATE EMPLOYEE (STATUS AKTIF/NON-AKTIF, JABATAN, JAM KHUSUS, ID KLUTO)
+*****************************************************************/
+function updateEmployee(p) {
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(15000); } catch (e) {}
+  try {
+    const ss = getSS();
+    if (!ss) return response({ status: "error", message: "Spreadsheet tidak dapat diakses" });
+    const sh = ss.getSheetByName("Karyawan");
+    if (!sh) return response({ status: "error", message: "Sheet Karyawan tidak ditemukan" });
+
+    const data = sh.getDataRange().getValues();
+    if (data.length < 2) return response({ status: "error", message: "Data Karyawan kosong" });
+
+    let headers = data[0].map(function(h) { return String(h || "").trim(); });
+    const normH = function(s) { return String(s || "").toLowerCase().trim().replace(/[\s_-]+/g, ""); };
+
+    const findOrCreateCol = function(aliases, defaultHeaderName) {
+      for (let a = 0; a < aliases.length; a++) {
+        const target = normH(aliases[a]);
+        const idx = headers.findIndex(function(h) { return normH(h) === target; });
+        if (idx !== -1) return idx;
+      }
+      const newIdx = headers.length;
+      sh.getRange(1, newIdx + 1).setValue(defaultHeaderName).setFontWeight("bold");
+      headers.push(defaultHeaderName);
+      return newIdx;
+    };
+
+    const emailIdx = headers.findIndex(function(h) { return normH(h) === "email"; });
+    const namaIdx = headers.findIndex(function(h) { return normH(h) === "nama"; });
+    const targetEmail = String(p.email || "").toLowerCase().trim();
+    const targetNama = String(p.nama || "").toLowerCase().trim();
+
+    let rowIdx = -1;
+    for (let i = 1; i < data.length; i++) {
+      const rEmail = emailIdx !== -1 ? String(data[i][emailIdx] || "").toLowerCase().trim() : "";
+      const rNama = namaIdx !== -1 ? String(data[i][namaIdx] || "").toLowerCase().trim() : "";
+      if ((targetEmail && rEmail === targetEmail) || (!targetEmail && targetNama && rNama === targetNama)) {
+        rowIdx = i;
+        break;
+      }
+    }
+    if (rowIdx === -1 && targetNama) {
+      for (let i = 1; i < data.length; i++) {
+        const rNama = namaIdx !== -1 ? String(data[i][namaIdx] || "").toLowerCase().trim() : "";
+        if (rNama === targetNama) {
+          rowIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (rowIdx === -1) {
+      return response({ status: "error", message: "Karyawan tidak ditemukan di sheet Karyawan." });
+    }
+
+    const sheetRowNum = rowIdx + 1;
+
+    if (p.status !== undefined) {
+      const statusCol = findOrCreateCol(["status", "status_aktif", "aktif"], "Status");
+      const normalizedStatus = String(p.status).toLowerCase().trim() === "tidak aktif" ? "Tidak Aktif" : "Aktif";
+      sh.getRange(sheetRowNum, statusCol + 1).setValue(normalizedStatus);
+
+      const outCol = findOrCreateCol(["keluar_tgl", "resign_date", "tgl_keluar"], "Keluar_Tgl");
+      if (normalizedStatus === "Aktif") {
+        sh.getRange(sheetRowNum, outCol + 1).setValue(p.keluar_tgl ? String(p.keluar_tgl) : "");
+      } else if (p.keluar_tgl !== undefined) {
+        sh.getRange(sheetRowNum, outCol + 1).setValue(String(p.keluar_tgl || ""));
+      }
+    } else if (p.keluar_tgl !== undefined) {
+      const outCol = findOrCreateCol(["keluar_tgl", "resign_date", "tgl_keluar"], "Keluar_Tgl");
+      sh.getRange(sheetRowNum, outCol + 1).setValue(String(p.keluar_tgl || ""));
+    }
+
+    if (p.jabatan !== undefined) {
+      const jabCol = findOrCreateCol(["jabatan", "divisi"], "Jabatan");
+      sh.getRange(sheetRowNum, jabCol + 1).setValue(String(p.jabatan || "").trim());
+    }
+
+    if (p.jam_khusus !== undefined) {
+      const jamCol = findOrCreateCol(["jam_khusus", "jamkhusus"], "Jam_Khusus");
+      sh.getRange(sheetRowNum, jamCol + 1).setValue(String(p.jam_khusus || "").trim());
+    }
+
+    if (p.id_pegawai !== undefined) {
+      const idCol = findOrCreateCol(["id_pegawai", "idpegawai", "id_pos", "idpos"], "ID Pegawai");
+      sh.getRange(sheetRowNum, idCol + 1).setValue(String(p.id_pegawai || "").trim());
+    }
+
+    if (p.tipe_gaji !== undefined) {
+      const tgCol = findOrCreateCol(["tipe_gaji", "tipegaji", "sistem_gaji"], "Tipe_Gaji");
+      const normTg = getEmployeeTipeGajiBackend({ tipe_gaji: p.tipe_gaji });
+      sh.getRange(sheetRowNum, tgCol + 1).setValue(normTg);
+    }
+
+    if (p.cabang !== undefined) {
+      const cabCol = findOrCreateCol(["cabang", "lokasi", "outlet"], "Cabang");
+      sh.getRange(sheetRowNum, cabCol + 1).setValue(String(p.cabang || "").trim());
+    }
+
+    return response({ status: "sukses", message: "Data karyawan berhasil diperbarui." });
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
+}
+
+/*****************************************************************
+ ADD EMPLOYEE (NON-APP FLAT / HARIAN ATAU REGULER DARI HR HUB)
+*****************************************************************/
+function addEmployee(p) {
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(15000); } catch (e) {}
+  try {
+    const ss = getSS();
+    if (!ss) return response({ status: "error", message: "Spreadsheet tidak dapat diakses" });
+    const sh = ss.getSheetByName("Karyawan");
+    if (!sh) return response({ status: "error", message: "Sheet Karyawan tidak ditemukan" });
+
+    const nama = String(p.nama || "").trim();
+    if (!nama) return response({ status: "error", message: "Nama karyawan wajib diisi." });
+
+    const tipeGaji = getEmployeeTipeGajiBackend({ tipe_gaji: p.tipe_gaji || "Flat" });
+    const slug = nama.toLowerCase().replace(/[^a-z0-9]+/g, ".").replace(/^\.+|\.+$/g, "") || "staff";
+    const rawEmail = String(p.email || "").toLowerCase().trim();
+    const email = rawEmail || ("nonapp." + slug + "." + (new Date().getTime() % 100000) + "@flowsalon.local");
+    const password = String(p.password || (tipeGaji === "Reguler" ? "123456" : "")).trim();
+    const jabatan = String(p.jabatan || (tipeGaji === "Flat" ? "Cuci / OB" : tipeGaji === "Harian" ? "Parkir / Harian" : "Staff")).trim();
+    const cabang = String(p.cabang || "").trim();
+    const idPegawai = String(p.id_pegawai || "").trim();
+    const joinDateVal = p.masuk_tgl ? String(p.masuk_tgl).trim() : Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd");
+
+    const data = sh.getDataRange().getValues();
+    let headers = data.length > 0 ? data[0].map(function(h) { return String(h || "").trim(); }) : [];
+    const normH = function(s) { return String(s || "").toLowerCase().trim().replace(/[\s_-]+/g, ""); };
+
+    const findOrCreateCol = function(aliases, defaultHeaderName) {
+      for (let a = 0; a < aliases.length; a++) {
+        const target = normH(aliases[a]);
+        const idx = headers.findIndex(function(h) { return normH(h) === target; });
+        if (idx !== -1) return idx;
+      }
+      const newIdx = headers.length;
+      sh.getRange(1, newIdx + 1).setValue(defaultHeaderName).setFontWeight("bold");
+      headers.push(defaultHeaderName);
+      return newIdx;
+    };
+
+    const tsIdx = findOrCreateCol(["timestamp", "waktu", "masuk_tgl", "join_date"], "Timestamp");
+    const namaIdx = findOrCreateCol(["nama"], "Nama");
+    const emailIdx = findOrCreateCol(["email"], "Email");
+    const passIdx = findOrCreateCol(["password"], "Password");
+    const jabIdx = findOrCreateCol(["jabatan", "divisi"], "Jabatan");
+    const statusIdx = findOrCreateCol(["status", "status_aktif"], "Status");
+    const tipeIdx = findOrCreateCol(["tipe_gaji", "tipegaji", "sistem_gaji"], "Tipe_Gaji");
+    const cabangIdx = findOrCreateCol(["cabang", "lokasi", "outlet"], "Cabang");
+    const idIdx = idPegawai ? findOrCreateCol(["id_pegawai", "idpegawai", "id_pos"], "ID Pegawai") : -1;
+
+    // Cegah duplikasi email
+    for (let i = 1; i < data.length; i++) {
+      const existingEmail = String(data[i][emailIdx] || "").toLowerCase().trim();
+      if (existingEmail && existingEmail === email) {
+        return response({ status: "error", message: "Email karyawan sudah terdaftar." });
+      }
+    }
+
+    const newRow = new Array(headers.length).fill("");
+    newRow[tsIdx] = joinDateVal;
+    newRow[namaIdx] = nama;
+    newRow[emailIdx] = email;
+    if (passIdx !== -1) newRow[passIdx] = password;
+    newRow[jabIdx] = jabatan;
+    newRow[statusIdx] = "Aktif";
+    newRow[tipeIdx] = tipeGaji;
+    newRow[cabangIdx] = cabang;
+    if (idIdx !== -1) newRow[idIdx] = idPegawai;
+    sh.appendRow(newRow);
+
+    // Jika nominal gaji awal diberikan, langsung masukkan ke Master_Gaji
+    const gajiPokok = cleanNumBackend(p.gaji_pokok);
+    const uangMakan = cleanNumBackend(p.uang_makan);
+    const bonusDisiplin = cleanNumBackend(p.bonus_disiplin);
+    const targetOmset = cleanNumBackend(p.target_omset);
+    const bulanBerlaku = parseToYYYYMM(p.bulan_berlaku || joinDateVal || Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM"));
+    if (bulanBerlaku && (gajiPokok > 0 || uangMakan > 0 || bonusDisiplin > 0 || targetOmset > 0)) {
+      upsertMasterGaji({
+        email: email,
+        nama: nama,
+        id_pegawai: idPegawai,
+        bulan_berlaku: bulanBerlaku,
+        gaji_pokok: gajiPokok,
+        uang_makan: uangMakan,
+        bonus_disiplin: bonusDisiplin,
+        target_omset: targetOmset
+      });
+    }
+
+    return response({
+      status: "sukses",
+      email: email,
+      nama: nama,
+      tipe_gaji: tipeGaji,
+      cabang: cabang,
+      jabatan: jabatan,
+      masuk_tgl: joinDateVal,
+      message: "Karyawan berhasil ditambahkan."
+    });
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
+}
+
+/*****************************************************************
+ POTONGAN MANUAL (TAMBAH / EDIT / HAPUS) & HARIAN MANUAL
+*****************************************************************/
+function submitPotongan(p) {
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(15000); } catch (e) {}
+  try {
+    const ss = getSS();
+    if (!ss) return response({ status: "error", message: "Sheet not accessible" });
+
+    let sh = ss.getSheetByName("Potongan");
+    if (!sh) {
+      sh = ss.insertSheet("Potongan");
+      sh.appendRow(["Tanggal", "Email", "Nama", "Keterangan", "Nominal"]);
+      sh.getRange(1, 1, 1, 5).setFontWeight("bold");
+    }
+
+    const rows = sh.getDataRange().getValues();
+    const headers = rows[0].map(function(h) { return String(h || "").toLowerCase().trim().replace(/\s+/g, "_"); });
+    const idxWaktu = headers.findIndex(function(h) { return h.indexOf("tanggal") !== -1 || h.indexOf("waktu") !== -1 || h.indexOf("date") !== -1; });
+    const idxEmail = headers.findIndex(function(h) { return h.indexOf("email") !== -1 || h.indexOf("user") !== -1; });
+    const idxNama = headers.findIndex(function(h) { return h.indexOf("nama") !== -1 || h.indexOf("karyawan") !== -1 || h.indexOf("pegawai") !== -1; });
+    const idxItem = headers.findIndex(function(h) { return h.indexOf("keterangan") !== -1 || h.indexOf("item") !== -1 || h.indexOf("uraian") !== -1 || h.indexOf("deskripsi") !== -1; });
+    const idxNominal = headers.findIndex(function(h) { return h.indexOf("nominal") !== -1 || h.indexOf("jumlah") !== -1 || h.indexOf("potongan") !== -1 || h.indexOf("total") !== -1; });
+
+    const pDateStr = toKlutoDateKeyBackend(p.tanggal || p.waktu || new Date());
+    const pWaktu = pDateStr ? new Date(pDateStr + "T12:00:00+07:00") : new Date();
+    const pEmail = String(p.email || "").toLowerCase().trim();
+    const pNama = String(p.nama || "").trim();
+    const pNamaLow = pNama.toLowerCase();
+    const pItem = String(p.item || p.keterangan || "Potongan").trim();
+    const pNominal = cleanNumBackend(p.nominal);
+
+    if (p.isEdit && p.oldData) {
+      const old = p.oldData;
+      const oldWaktuStr = toKlutoDateKeyBackend(old.tanggal);
+      const oldNominal = cleanNumBackend(old.nominal);
+      const oldItem = String(old.item || old.keterangan || "").toLowerCase().trim();
+
+      for (let i = 1; i < rows.length; i++) {
+        const row = rows[i];
+        const rowWaktu = idxWaktu !== -1 ? toKlutoDateKeyBackend(row[idxWaktu]) : "";
+        const rowEmail = idxEmail !== -1 ? String(row[idxEmail] || "").toLowerCase().trim() : "";
+        const rowNama = idxNama !== -1 ? String(row[idxNama] || "").toLowerCase().trim() : "";
+        const rowItem = idxItem !== -1 ? String(row[idxItem] || "").toLowerCase().trim() : "";
+        const rowNominal = idxNominal !== -1 ? cleanNumBackend(row[idxNominal]) : 0;
+
+        const matchUser = (pEmail && rowEmail && rowEmail === pEmail) || (pNamaLow && rowNama && (rowNama === pNamaLow || isEmployeeNameMatch(rowNama, pNamaLow)));
+        if (matchUser && (!oldWaktuStr || rowWaktu === oldWaktuStr) && Math.abs(rowNominal - oldNominal) < 1 && (!oldItem || rowItem === oldItem)) {
+          if (idxWaktu !== -1) sh.getRange(i + 1, idxWaktu + 1).setValue(pWaktu);
+          if (idxItem !== -1) sh.getRange(i + 1, idxItem + 1).setValue(pItem);
+          if (idxNominal !== -1) sh.getRange(i + 1, idxNominal + 1).setValue(pNominal);
+          if (idxNama !== -1 && pNama) sh.getRange(i + 1, idxNama + 1).setValue(pNama);
+          if (idxEmail !== -1 && pEmail) sh.getRange(i + 1, idxEmail + 1).setValue(pEmail);
+          return response({ status: "sukses", message: "Potongan berhasil diperbarui." });
+        }
+      }
+    }
+
+    const newRowData = new Array(headers.length).fill("");
+    if (idxWaktu !== -1) newRowData[idxWaktu] = pWaktu;
+    if (idxEmail !== -1) newRowData[idxEmail] = pEmail;
+    if (idxNama !== -1) newRowData[idxNama] = pNama;
+    if (idxItem !== -1) newRowData[idxItem] = pItem;
+    if (idxNominal !== -1) newRowData[idxNominal] = pNominal;
+    sh.appendRow(newRowData);
+    return response({ status: "sukses", message: "Potongan berhasil ditambahkan." });
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
+}
+
+function deletePotongan(p) {
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(15000); } catch (e) {}
+  try {
+    const ss = getSS();
+    if (!ss) return response({ status: "error", message: "Sheet not accessible" });
+    const sh = ss.getSheetByName("Potongan");
+    if (!sh) return response({ status: "sukses", message: "Potongan tidak ditemukan." });
+
+    const rows = sh.getDataRange().getValues();
+    if (rows.length < 2) return response({ status: "sukses", message: "Potongan tidak ditemukan." });
+    const headers = rows[0].map(function(h) { return String(h || "").toLowerCase().trim().replace(/\s+/g, "_"); });
+    const idxWaktu = headers.findIndex(function(h) { return h.indexOf("tanggal") !== -1 || h.indexOf("waktu") !== -1 || h.indexOf("date") !== -1; });
+    const idxEmail = headers.findIndex(function(h) { return h.indexOf("email") !== -1 || h.indexOf("user") !== -1; });
+    const idxNama = headers.findIndex(function(h) { return h.indexOf("nama") !== -1 || h.indexOf("karyawan") !== -1 || h.indexOf("pegawai") !== -1; });
+    const idxItem = headers.findIndex(function(h) { return h.indexOf("keterangan") !== -1 || h.indexOf("item") !== -1 || h.indexOf("uraian") !== -1 || h.indexOf("deskripsi") !== -1; });
+    const idxNominal = headers.findIndex(function(h) { return h.indexOf("nominal") !== -1 || h.indexOf("jumlah") !== -1 || h.indexOf("potongan") !== -1 || h.indexOf("total") !== -1; });
+
+    const pEmail = String(p.email || "").toLowerCase().trim();
+    const pNamaLow = String(p.nama || "").toLowerCase().trim();
+    const pWaktuStr = toKlutoDateKeyBackend(p.tanggal);
+    const pNominal = cleanNumBackend(p.nominal);
+    const pItem = String(p.item || p.keterangan || "").toLowerCase().trim();
+
+    for (let i = rows.length - 1; i >= 1; i--) {
+      const row = rows[i];
+      const rowWaktu = idxWaktu !== -1 ? toKlutoDateKeyBackend(row[idxWaktu]) : "";
+      const rowEmail = idxEmail !== -1 ? String(row[idxEmail] || "").toLowerCase().trim() : "";
+      const rowNama = idxNama !== -1 ? String(row[idxNama] || "").toLowerCase().trim() : "";
+      const rowItem = idxItem !== -1 ? String(row[idxItem] || "").toLowerCase().trim() : "";
+      const rowNominal = idxNominal !== -1 ? cleanNumBackend(row[idxNominal]) : 0;
+
+      const matchUser = (pEmail && rowEmail && rowEmail === pEmail) || (pNamaLow && rowNama && (rowNama === pNamaLow || isEmployeeNameMatch(rowNama, pNamaLow)));
+      if (matchUser && (!pWaktuStr || rowWaktu === pWaktuStr) && Math.abs(rowNominal - pNominal) < 1 && (!pItem || rowItem === pItem)) {
+        sh.deleteRow(i + 1);
+        return response({ status: "sukses", message: "Potongan berhasil dihapus." });
+      }
+    }
+    return response({ status: "error", message: "Data potongan tidak ditemukan." });
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
+}
+
+function upsertHarianManual(p) {
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(15000); } catch (e) {}
+  try {
+    const ss = getSS();
+    if (!ss) return response({ status: "error", message: "Sheet not accessible" });
+    let sh = ss.getSheetByName("Harian_Manual");
+    if (!sh) {
+      sh = ss.insertSheet("Harian_Manual");
+      sh.appendRow(["Email", "Nama", "Periode", "Hari_Masuk", "Catatan", "Updated_At"]);
+      sh.getRange(1, 1, 1, 6).setFontWeight("bold");
+    }
+
+    const pEmail = String(p.email || "").toLowerCase().trim();
+    const pNama = String(p.nama || "").trim();
+    const pNamaLow = pNama.toLowerCase();
+    const pPeriode = parseToYYYYMM(p.periode || "");
+    const hariMasuk = Math.max(0, cleanNumBackend(p.hari_masuk));
+    const catatan = String(p.catatan || "").trim();
+
+    if (!pPeriode) return response({ status: "error", message: "Periode tidak valid (YYYY-MM)." });
+    if (!pEmail && !pNamaLow) return response({ status: "error", message: "Karyawan wajib diisi." });
+
+    const rows = sh.getDataRange().getValues();
+    const headers = rows[0].map(function(h) { return String(h || "").toLowerCase().trim().replace(/\s+/g, "_"); });
+    const idxEmail = headers.findIndex(function(h) { return h.indexOf("email") !== -1; });
+    const idxNama = headers.findIndex(function(h) { return h.indexOf("nama") !== -1 || h.indexOf("karyawan") !== -1; });
+    const idxPeriode = headers.findIndex(function(h) { return h.indexOf("periode") !== -1 || h.indexOf("bulan") !== -1; });
+    const idxHari = headers.findIndex(function(h) { return h.indexOf("hari") !== -1; });
+    const idxCatatan = headers.findIndex(function(h) { return h.indexOf("catatan") !== -1 || h.indexOf("keterangan") !== -1; });
+    const idxUpd = headers.findIndex(function(h) { return h.indexOf("updated") !== -1; });
+
+    for (let i = 1; i < rows.length; i++) {
+      const rEmail = idxEmail !== -1 ? String(rows[i][idxEmail] || "").toLowerCase().trim() : "";
+      const rNama = idxNama !== -1 ? String(rows[i][idxNama] || "").toLowerCase().trim() : "";
+      const rPer = idxPeriode !== -1 ? parseToYYYYMM(rows[i][idxPeriode] || "") : "";
+      const matchUser = (pEmail && rEmail && rEmail === pEmail) || (pNamaLow && rNama && rNama === pNamaLow);
+      if (matchUser && rPer === pPeriode) {
+        if (idxHari !== -1) sh.getRange(i + 1, idxHari + 1).setValue(hariMasuk);
+        if (idxCatatan !== -1) sh.getRange(i + 1, idxCatatan + 1).setValue(catatan);
+        if (idxUpd !== -1) sh.getRange(i + 1, idxUpd + 1).setValue(new Date());
+        return response({ status: "sukses", updated: true, hari_masuk: hariMasuk, message: "Jumlah hari masuk berhasil diperbarui." });
+      }
+    }
+
+    const newRow = new Array(headers.length).fill("");
+    if (idxEmail !== -1) newRow[idxEmail] = pEmail;
+    if (idxNama !== -1) newRow[idxNama] = pNama;
+    if (idxPeriode !== -1) newRow[idxPeriode] = pPeriode;
+    if (idxHari !== -1) newRow[idxHari] = hariMasuk;
+    if (idxCatatan !== -1) newRow[idxCatatan] = catatan;
+    if (idxUpd !== -1) newRow[idxUpd] = new Date();
+    sh.appendRow(newRow);
+    if (idxPeriode !== -1) {
+      sh.getRange(sh.getLastRow(), idxPeriode + 1).setNumberFormat("@").setValue(pPeriode);
+    }
+    return response({ status: "sukses", added: true, hari_masuk: hariMasuk, message: "Jumlah hari masuk berhasil disimpan." });
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
+}
+
+/*****************************************************************
+ UPSERT & DELETE MASTER_GAJI (EFFECTIVE-DATE SALARY VERSIONING)
+*****************************************************************/
+function upsertMasterGaji(p) {
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(15000); } catch (e) {}
+  try {
+    const ss = getSS();
+    if (!ss) return response({ status: "error", message: "Spreadsheet tidak dapat diakses" });
+    let sh = ss.getSheetByName("Master_Gaji");
+    if (!sh) {
+      sh = ss.insertSheet("Master_Gaji");
+      sh.appendRow(["Email", "Nama", "Bulan_Berlaku", "Gaji_Pokok", "Uang_Makan", "Bonus_Disiplin", "Target_Omset"]);
+    }
+
+    const targetEmail = String(p.email || "").toLowerCase().trim();
+    const targetNama = String(p.nama || "").trim();
+    const targetNamaLow = targetNama.toLowerCase();
+    const targetBulan = parseToYYYYMM(p.bulan_berlaku || p.periode || "");
+    const oldBulan = parseToYYYYMM(p.old_bulan_berlaku || "") || targetBulan;
+
+    if (!targetBulan) {
+      return response({ status: "error", message: "Bulan berlaku gaji tidak valid (format YYYY-MM)." });
+    }
+    if (!targetEmail && !targetNamaLow) {
+      return response({ status: "error", message: "Data karyawan (email/nama) wajib diisi." });
+    }
+
+    const gajiPokok = cleanNumBackend(p.gaji_pokok);
+    const uangMakan = cleanNumBackend(p.uang_makan);
+    const bonusDisiplin = cleanNumBackend(p.bonus_disiplin);
+    const targetOmset = cleanNumBackend(p.target_omset);
+
+    const rows = sh.getDataRange().getValues();
+    let headers = rows.length > 0 ? rows[0].map(function(h) { return String(h || "").trim(); }) : [];
+    if (headers.length === 0 || headers.every(function(h) { return !h; })) {
+      headers = ["Email", "Nama", "Bulan_Berlaku", "Gaji_Pokok", "Uang_Makan", "Bonus_Disiplin", "Target_Omset"];
+      sh.getRange(1, 1, 1, headers.length).setValues([headers]);
+    }
+
+    const normH = function(s) { return String(s || "").toLowerCase().trim().replace(/[\s_-]+/g, ""); };
+    const findOrCreateCol = function(aliases, defaultName) {
+      for (let a = 0; a < aliases.length; a++) {
+        const t = normH(aliases[a]);
+        const idx = headers.findIndex(function(h) { return normH(h) === t; });
+        if (idx !== -1) return idx;
+      }
+      const newIdx = headers.length;
+      sh.getRange(1, newIdx + 1).setValue(defaultName).setFontWeight("bold");
+      headers.push(defaultName);
+      return newIdx;
+    };
+
+    const emailIdx = findOrCreateCol(["email", "user_email"], "Email");
+    const namaIdx = findOrCreateCol(["nama", "karyawan", "nama_karyawan"], "Nama");
+    const bulanIdx = findOrCreateCol(["bulan_berlaku", "periode", "bulan"], "Bulan_Berlaku");
+    const gpIdx = findOrCreateCol(["gaji_pokok", "gaji"], "Gaji_Pokok");
+    const umIdx = findOrCreateCol(["uang_makan"], "Uang_Makan");
+    const bdIdx = findOrCreateCol(["bonus_disiplin"], "Bonus_Disiplin");
+    const toIdx = findOrCreateCol(["target_omset"], "Target_Omset");
+
+    let matchRowIdx = -1;
+    for (let i = 1; i < rows.length; i++) {
+      const rEmail = String(rows[i][emailIdx] || "").toLowerCase().trim();
+      const rNama = String(rows[i][namaIdx] || "").toLowerCase().trim();
+      const rBulan = parseToYYYYMM(rows[i][bulanIdx] || "");
+      const sameUser = (targetEmail && rEmail && rEmail === targetEmail) || (targetNamaLow && rNama && rNama === targetNamaLow);
+      if (sameUser && (rBulan === targetBulan || rBulan === oldBulan)) {
+        matchRowIdx = i;
+        if (rBulan === targetBulan) break;
+      }
+    }
+
+    if (matchRowIdx !== -1) {
+      const rNum = matchRowIdx + 1;
+      if (targetEmail) sh.getRange(rNum, emailIdx + 1).setValue(targetEmail);
+      if (targetNama) sh.getRange(rNum, namaIdx + 1).setValue(targetNama);
+      sh.getRange(rNum, bulanIdx + 1).setNumberFormat("@").setValue(targetBulan);
+      sh.getRange(rNum, gpIdx + 1).setValue(gajiPokok);
+      sh.getRange(rNum, umIdx + 1).setValue(uangMakan);
+      sh.getRange(rNum, bdIdx + 1).setValue(bonusDisiplin);
+      sh.getRange(rNum, toIdx + 1).setValue(targetOmset);
+      return response({ status: "sukses", updated: true, message: "Pengaturan gaji berhasil diperbarui." });
+    }
+
+    const newRow = new Array(headers.length).fill("");
+    newRow[emailIdx] = targetEmail;
+    newRow[namaIdx] = targetNama;
+    newRow[bulanIdx] = targetBulan;
+    newRow[gpIdx] = gajiPokok;
+    newRow[umIdx] = uangMakan;
+    newRow[bdIdx] = bonusDisiplin;
+    newRow[toIdx] = targetOmset;
+    sh.appendRow(newRow);
+    const appendedRow = sh.getLastRow();
+    sh.getRange(appendedRow, bulanIdx + 1).setNumberFormat("@").setValue(targetBulan);
+
+    return response({ status: "sukses", added: true, message: "Riwayat gaji baru berhasil disimpan." });
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
+}
+
+function deleteMasterGaji(p) {
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(15000); } catch (e) {}
+  try {
+    const ss = getSS();
+    if (!ss) return response({ status: "error", message: "Spreadsheet tidak dapat diakses" });
+    const sh = ss.getSheetByName("Master_Gaji");
+    if (!sh) return response({ status: "error", message: "Sheet Master_Gaji tidak ditemukan" });
+
+    const targetEmail = String(p.email || "").toLowerCase().trim();
+    const targetNamaLow = String(p.nama || "").toLowerCase().trim();
+    const targetBulan = parseToYYYYMM(p.bulan_berlaku || p.periode || "");
+    if (!targetBulan) return response({ status: "error", message: "Bulan berlaku tidak valid." });
+
+    const rows = sh.getDataRange().getValues();
+    if (rows.length < 2) return response({ status: "sukses", deleted: 0 });
+
+    const normH = function(s) { return String(s || "").toLowerCase().trim().replace(/[\s_-]+/g, ""); };
+    const headers = rows[0].map(function(h) { return String(h || "").trim(); });
+    const emailIdx = headers.findIndex(function(h) { return normH(h) === "email" || normH(h) === "useremail"; });
+    const namaIdx = headers.findIndex(function(h) { return normH(h) === "nama" || normH(h) === "karyawan"; });
+    const bulanIdx = headers.findIndex(function(h) { return normH(h) === "bulanberlaku" || normH(h) === "periode" || normH(h) === "bulan"; });
+
+    let deleted = 0;
+    for (let i = rows.length - 1; i >= 1; i--) {
+      const rEmail = emailIdx !== -1 ? String(rows[i][emailIdx] || "").toLowerCase().trim() : "";
+      const rNama = namaIdx !== -1 ? String(rows[i][namaIdx] || "").toLowerCase().trim() : "";
+      const rBulan = bulanIdx !== -1 ? parseToYYYYMM(rows[i][bulanIdx] || "") : "";
+      const sameUser = (targetEmail && rEmail && rEmail === targetEmail) || (targetNamaLow && rNama && rNama === targetNamaLow);
+      if (sameUser && rBulan === targetBulan) {
+        sh.deleteRow(i + 1);
+        deleted++;
+      }
+    }
+
+    return response({ status: "sukses", deleted: deleted, message: "Riwayat gaji berhasil dihapus." });
   } finally {
     try { lock.releaseLock(); } catch (e) {}
   }

@@ -290,6 +290,8 @@ export function createRadarManager(dataDir) {
     let omsetLayanan = 0;
     let omsetProduk = 0;
     let omsetPaket = 0;
+    let omsetNonTerapis = 0;
+    let nonTerapisQty = 0;
     let totalTransaksi = 0;
     let totalPotongan = 0;
     let totalTips = 0;
@@ -350,6 +352,7 @@ export function createRadarManager(dataDir) {
           layanan: 0,
           produk: 0,
           paket: 0,
+          nonTerapis: 0,
           transaksi: 0,
           potongan: 0,
           voidCount: 0,
@@ -461,6 +464,13 @@ export function createRadarManager(dataDir) {
       for (const it of items) {
         const tipe = it.tipe === 'produk' ? 'produk' : it.tipe === 'paket' ? 'paket' : 'layanan';
         const netSub = Math.round((Number(it.subtotal || 0)) * scaleRatio);
+        const terapisClean = String(it.terapis || '').trim();
+        const isNonTerapis = it.has_terapis === false || !terapisClean || /^[-—–]+$/.test(terapisClean);
+        if (isNonTerapis) {
+          omsetNonTerapis += netSub;
+          nonTerapisQty += Number(it.qty || 1);
+          bStat.nonTerapis += netSub;
+        }
         if (tipe === 'produk') {
           omsetProduk += netSub;
           bStat.produk += netSub;
@@ -737,6 +747,11 @@ export function createRadarManager(dataDir) {
 
     voidList.sort((a, b) => String(b.waktu || b.tanggalISO).localeCompare(String(a.waktu || a.tanggalISO)));
 
+    const periodHasData = periodTrx.length > 0;
+    const isPeriodCovered = Boolean(
+      allTrx.length > 0 && minStoredDate && maxStoredDate && minStoredDate <= startISO && maxStoredDate >= endISO
+    );
+
     return {
       status: 'sukses',
       meta: {
@@ -748,6 +763,9 @@ export function createRadarManager(dataDir) {
         churnDays,
         minVisits,
         totalStoredTransactions: allTrx.length,
+        periodTransactionCount: periodTrx.length,
+        periodHasData,
+        isPeriodCovered,
         minStoredDate,
         maxStoredDate,
         lastUpdatedAt: store.lastUpdatedAt,
@@ -760,6 +778,8 @@ export function createRadarManager(dataDir) {
         omsetLayanan: Math.round(omsetLayanan),
         omsetProduk: Math.round(omsetProduk),
         omsetPaket: Math.round(omsetPaket),
+        omsetNonTerapis: Math.round(omsetNonTerapis),
+        nonTerapisQty,
         totalTransaksi,
         avgBasket,
         totalPotongan: Math.round(totalPotongan),

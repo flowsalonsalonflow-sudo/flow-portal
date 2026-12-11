@@ -552,14 +552,18 @@ export async function runKlutoSync(options = {}) {
     const rtHtml = await rtResp.text();
 
     // Cari <select> yang memiliki option "Semua Status" atau "Void"
+    let statusSelectId = '';
     const selectRegex = /<select([^>]*)>([\s\S]*?)<\/select>/gi;
     let sm;
     while ((sm = selectRegex.exec(rtHtml)) !== null) {
       const attrs = sm[1] || '';
       const body = sm[2] || '';
       if (!/semua\s*status|void/i.test(body)) continue;
-      const nameMatch = attrs.match(/(?:name|id)=["']([^"']+)["']/i);
+      const nameMatch = attrs.match(/name=["']([^"']+)["']/i);
+      const idMatch = attrs.match(/id=["']([^"']+)["']/i);
+      if (idMatch) statusSelectId = idMatch[1].trim();
       if (nameMatch) trxStatusParamName = nameMatch[1].trim();
+      else if (idMatch) trxStatusParamName = idMatch[1].trim();
       const optRegex = /<option[^>]*value=["']([^"']*)["'][^>]*>([\s\S]*?)<\/option>/gi;
       let om;
       while ((om = optRegex.exec(body)) !== null) {
@@ -571,10 +575,16 @@ export async function runKlutoSync(options = {}) {
       break;
     }
 
-    // Cek juga nama parameter query yang dikirim ke data_table.php di <script>
+    // Cek juga nama parameter query yang dikirim ke data_table.php di <script> (termasuk d.param = $('#id').val())
     const dtParamMatch = rtHtml.match(/data_table\.php[^"'`]*[?&]([a-zA-Z0-9_]*status[a-zA-Z0-9_]*)=/i);
     if (dtParamMatch) {
       trxStatusParamName = dtParamMatch[1];
+    } else if (statusSelectId) {
+      const escapedId = statusSelectId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const jsAssignMatch = rtHtml.match(
+        new RegExp(`(?:d\\.|[?&])([a-zA-Z0-9_]+)\\s*=\\s*[^;\\n]*#${escapedId}`, 'i')
+      );
+      if (jsAssignMatch) trxStatusParamName = jsAssignMatch[1];
     }
     log(
       `[Report Transaksi Meta] param="${trxStatusParamName}", all="${trxAllStatusVal || '(kosong)'}", void="${trxVoidStatusVal || '(auto)'}"`
@@ -826,7 +836,8 @@ export async function runKlutoSync(options = {}) {
                 const nama = pkgName || barangName;
                 if (!nama) return null;
                 const sku = String(item.barang_kode || item.sku || '').trim();
-                const terapis = cleanStaffName(item.terapis_name || item.pegawai_nama || '');
+                const rawTerapis = cleanStaffName(item.terapis_name || item.pegawai_nama || '');
+                const terapis = /^[-—–]+$|^none$|^null$/i.test(rawTerapis) ? '' : rawTerapis;
                 const qty = Math.abs(cleanRupiah(item.service_qty ?? item.qty)) || 1;
                 const hargaItem = Math.abs(cleanRupiah(item.harga_item ?? item.harga ?? item.price ?? 0));
                 const diskonItem = Math.abs(
@@ -852,6 +863,7 @@ export async function runKlutoSync(options = {}) {
                   sku,
                   tipe,
                   terapis,
+                  has_terapis: Boolean(terapis),
                   qty,
                   harga_item: hargaItem,
                   diskon_item: diskonItem,
@@ -874,7 +886,7 @@ export async function runKlutoSync(options = {}) {
             ]);
             const totalHarga = Math.abs(cleanRupiah(rawTotalHarga ?? 0)) || sumItems;
 
-            const chargeFee = Math.abs(
+            let chargeFee = Math.abs(
               cleanRupiah(
                 pickFirstRaw(trx, [
                   'charge_fee',
@@ -945,6 +957,14 @@ export async function runKlutoSync(options = {}) {
               : rawBayarVal !== undefined
               ? parsedBayar
               : computedNet;
+
+            // Jika Kluto memasukkan Charge Fee (mis. Debit/EDC 1%) langsung ke total_bayar tanpa kolom terpisah, hitung selisihnya
+            if (!isVoid && chargeFee === 0 && totalHarga > 0 && totalBayar + totalPotongan + dp + tips + pointUsed + belumBayar > totalHarga) {
+              chargeFee = Math.max(
+                0,
+                totalBayar + totalPotongan + dp + tips + pointUsed + belumBayar - totalHarga
+              );
+            }
 
             // Jika Kluto tidak mengirim kolom potongan terpisah tapi total_bayar < totalHarga + chargeFee, hitung selisihnya sebagai potongan
             if (!isVoid && totalPotongan === 0 && totalHarga + chargeFee > totalBayar + dp + tips + pointUsed + belumBayar) {

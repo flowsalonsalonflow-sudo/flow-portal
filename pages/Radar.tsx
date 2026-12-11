@@ -635,6 +635,8 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
     omsetLayanan: 0,
     omsetProduk: 0,
     omsetPaket: 0,
+    omsetNonTerapis: 0,
+    nonTerapisQty: 0,
     totalTransaksi: 0,
     avgBasket: 0,
     totalPotongan: 0,
@@ -651,7 +653,14 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
     repeatRate: 0
   };
   const hasStoredTrx = (radarData?.meta?.totalStoredTransactions || 0) > 0;
-  const useKlutoCashierOmset = hasStoredTrx && Number(kpis.totalOmset || 0) > 0;
+  const periodHasData = Boolean(radarData?.meta?.periodHasData ?? (kpis.totalTransaksi > 0 || kpis.voidCount > 0));
+  const minStoredDate: string = radarData?.meta?.minStoredDate || '';
+  const maxStoredDate: string = radarData?.meta?.maxStoredDate || '';
+  const isPeriodCovered = Boolean(
+    radarData?.meta?.isPeriodCovered ??
+      (hasStoredTrx && minStoredDate && maxStoredDate && minStoredDate <= startDate && maxStoredDate >= endDate)
+  );
+  const useKlutoCashierOmset = hasStoredTrx && periodHasData && Number(kpis.totalOmset || 0) > 0;
   const effectivePayrollOmset = useKlutoCashierOmset ? kpis.totalOmset : teamAnalytics.totalOmsetAll;
   const effectivePayrollRasio =
     effectivePayrollOmset > 0 ? (teamAnalytics.totalGajiAll / effectivePayrollOmset) * 100 : 0;
@@ -704,9 +713,12 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
             </div>
             <p className="text-xs text-white/55 mt-0.5">
               Kesehatan bisnis, promo, performa tim & retensi pelanggan
-              {radarData?.meta?.maxStoredDate && (
+              {maxStoredDate && (
                 <span className="text-white/40 font-mono tabular-nums">
-                  {' '}• Data s/d {fmtDateShort(radarData.meta.maxStoredDate)}
+                  {' '}• Data VPS:{' '}
+                  {minStoredDate && minStoredDate !== maxStoredDate
+                    ? `${fmtDateShort(minStoredDate)} – ${fmtDateShort(maxStoredDate)}`
+                    : fmtDateShort(maxStoredDate)}
                 </span>
               )}
             </p>
@@ -842,53 +854,72 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
         })}
       </nav>
 
-      {/* EMPTY / FIRST-RUN STATE BANNER (for transaction-based tabs) */}
-      {!loadingRadar && (!hasStoredTrx || radarError) && activeTab !== 'omset_gaji' && activeTab !== 'ranking_tim' && (
-        <div className="bg-[#041b16]/90 border border-amber-400/30 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h2 className="text-sm font-semibold text-amber-300 flex items-center gap-2">
-              <Sparkles className="w-4 h-4" />
-              {radarError ? 'Status Koneksi Radar' : 'Data Transaksi Lengkap Kluto Belum Ditarik'}
-            </h2>
-            <p className="text-xs text-white/70 leading-relaxed max-w-2xl">
-              {radarError
-                ? radarError
-                : 'Klik tombol di samping untuk menarik histori transaksi lengkap, status Void, promo aktif, dan nomor WA pelanggan langsung dari Kluto ke penyimpanan lokal VPS (Google Sheets tetap ringan).'}
-            </p>
-          </div>
-          {!radarError && (
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  const r = getPresetRange('30d');
-                  setSyncStart(r.start);
-                  setSyncEnd(r.end);
-                  setShowSyncModal(true);
-                  handleTriggerSync(r.start, r.end, true);
-                }}
-                className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#031a15] text-xs font-semibold flex items-center gap-2 whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Tarik 30 Hari
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const r = getPresetRange('90d');
-                  setSyncStart(r.start);
-                  setSyncEnd(r.end);
-                  setShowSyncModal(true);
-                  handleTriggerSync(r.start, r.end, true);
-                }}
-                className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white text-xs font-medium whitespace-nowrap"
-              >
-                Tarik 90 Hari
-              </button>
+      {/* EMPTY / MISSING-PERIOD SYNC BANNER */}
+      {!loadingRadar &&
+        (radarError || !hasStoredTrx || !periodHasData || !isPeriodCovered) &&
+        activeTab !== 'ranking_tim' && (
+          <div className="bg-[#041b16]/90 border border-amber-400/30 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-amber-300 flex items-center gap-2">
+                <Sparkles className="w-4 h-4 shrink-0" />
+                {radarError
+                  ? 'Status Koneksi Radar'
+                  : !hasStoredTrx
+                  ? 'Data Transaksi Lengkap Kluto Belum Ditarik'
+                  : !periodHasData
+                  ? `Periode ${fmtDateShort(startDate)} – ${fmtDateShort(endDate)} Belum Ditarik ke Radar`
+                  : `Cakupan Data VPS Belum Penuh untuk Periode Ini`}
+              </h2>
+              <p className="text-xs text-white/70 leading-relaxed max-w-2xl">
+                {radarError
+                  ? radarError
+                  : !hasStoredTrx
+                  ? 'Klik tombol di samping untuk menarik histori transaksi lengkap (Omset Real Salon, Void, Potongan, F&B Non-Terapis, Promo, & Customer) ke VPS tanpa membebani Google Sheets.'
+                  : `Database Radar di VPS saat ini baru menyimpan data ${
+                      minStoredDate && minStoredDate !== maxStoredDate
+                        ? `${fmtDateShort(minStoredDate)} s/d ${fmtDateShort(maxStoredDate)}`
+                        : fmtDateShort(maxStoredDate)
+                    }. Klik tombol di samping untuk menarik periode ${fmtDateShort(startDate)} – ${fmtDateShort(
+                      endDate
+                    )} (Khusus Radar, tidak mengubah Google Sheets gaji).`}
+              </p>
             </div>
-          )}
-        </div>
-      )}
+            {!radarError && (
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSyncStart(startDate);
+                    setSyncEnd(endDate);
+                    setSyncRadarOnly(true);
+                    setShowSyncModal(true);
+                    handleTriggerSync(startDate, endDate, true);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#031a15] text-xs font-semibold flex items-center gap-2 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Tarik {fmtDateShort(startDate)} – {fmtDateShort(endDate)}
+                </button>
+                {!hasStoredTrx && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const r = getPresetRange('90d');
+                      setSyncStart(r.start);
+                      setSyncEnd(r.end);
+                      setSyncRadarOnly(true);
+                      setShowSyncModal(true);
+                      handleTriggerSync(r.start, r.end, true);
+                    }}
+                    className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white text-xs font-medium whitespace-nowrap"
+                  >
+                    Tarik 90 Hari
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
       {/* ==================== TAB 1: RINGKASAN & VOID ==================== */}
       {activeTab === 'ringkasan' && (
@@ -897,7 +928,7 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-4 space-y-2">
               <span className="text-[11px] uppercase tracking-wider text-white/50 font-medium block">
-                Total Omset
+                Omset Real Salon
               </span>
               <p className="text-xl sm:text-2xl font-semibold text-emerald-400 font-mono tabular-nums tracking-tight">
                 {fmtRp(kpis.totalOmset)}
@@ -905,6 +936,11 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
               <p className="text-[11px] text-white/55 font-mono tabular-nums">
                 Jasa {fmtShortRp(kpis.omsetLayanan)} • Prod {fmtShortRp(kpis.omsetProduk)} • Paket {fmtShortRp(kpis.omsetPaket)}
               </p>
+              {(kpis.omsetNonTerapis || 0) > 0 && (
+                <p className="text-[10px] text-emerald-300/75 font-mono tabular-nums">
+                  Termasuk Non-Terapis / F&B: {fmtRp(kpis.omsetNonTerapis)} ({kpis.nonTerapisQty || 0} item)
+                </p>
+              )}
             </div>
 
             <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-4 space-y-2">
@@ -1185,15 +1221,17 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-4 space-y-1.5">
               <span className="text-[11px] uppercase tracking-wider text-white/50">
-                {useKlutoCashierOmset ? 'Omset Aktual Kasir' : 'Total Omset Komisi Tim'}
+                {useKlutoCashierOmset ? 'Omset Real Salon' : 'Omset Tim (Komisi)'}
               </span>
               <p className="text-xl font-semibold text-emerald-400 font-mono tabular-nums">
                 {fmtRp(effectivePayrollOmset)}
               </p>
               <p className="text-[11px] text-white/50 font-mono tabular-nums">
                 {useKlutoCashierOmset
-                  ? `Komisi tim: ${fmtShortRp(teamAnalytics.totalOmsetAll)} • ${teamAnalytics.employees.length} staf`
-                  : `${teamAnalytics.employees.length} karyawan aktif`}
+                  ? `Omset Tim: ${fmtShortRp(teamAnalytics.totalOmsetAll)}${
+                      (kpis.omsetNonTerapis || 0) > 0 ? ` • F&B: ${fmtShortRp(kpis.omsetNonTerapis)}` : ''
+                    }`
+                  : `Fallback Report Komisi • ${teamAnalytics.employees.length} staf`}
               </p>
             </div>
             <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-4 space-y-1.5">

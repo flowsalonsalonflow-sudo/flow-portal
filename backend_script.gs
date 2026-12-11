@@ -99,6 +99,7 @@ function doPost(e){
       case "submit_izin": return submitIzin(p);
       case "delete_izin": return deleteIzin(p);
       case "submit_komisi_tambahan": return submitKomisiTambahan(p);
+      case "submit_komisi_tambahan_batch": return submitKomisiTambahanBatch(p);
       case "delete_komisi_tambahan": return deleteKomisiTambahan(p);
       case "sync_pos_kluto": return syncPosKluto(p);
       case "deduplicate_pos_kluto": return deduplicatePosKluto(p);
@@ -2283,6 +2284,63 @@ function submitKomisiTambahan(p) {
   return response({ status: "sukses", message: "Komisi Tambahan berhasil ditambahkan" });
 }
 
+function submitKomisiTambahanBatch(p) {
+  const ss = getSS();
+  if (!ss) return response({ status: "error", message: "Sheet not accessible" });
+
+  const entries = Array.isArray(p.entries) ? p.entries : [];
+  if (entries.length === 0) {
+    return response({ status: "error", message: "Daftar karyawan kosong" });
+  }
+
+  let sh = ss.getSheetByName("Komisi Tambahan") || ss.getSheetByName("Komisi_Tambahan");
+  if (!sh) {
+    sh = ss.getSheets().find(function(s) { return s.getName().toLowerCase().replace(/_/g, ' ').trim() === "komisi tambahan"; });
+  }
+  if (!sh) {
+    sh = ss.insertSheet("Komisi Tambahan");
+    sh.appendRow(["Tanggal", "Email", "Nama", "Keterangan", "Nominal"]);
+    sh.getRange(1, 1, 1, 5).setFontWeight("bold");
+  }
+
+  const rows = sh.getDataRange().getValues();
+  const headers = rows[0].map(function(h) { return h.toString().toLowerCase().trim().replace(/\s+/g, '_'); });
+  const numCols = Math.max(headers.length, 5);
+
+  const idxWaktu = headers.findIndex(function(h) { return h.indexOf("tanggal") !== -1 || h.indexOf("waktu") !== -1 || h.indexOf("date") !== -1 || h.indexOf("periode") !== -1; });
+  const idxEmail = headers.findIndex(function(h) { return h.indexOf("email") !== -1 || h.indexOf("user") !== -1; });
+  const idxNama = headers.findIndex(function(h) { return h.indexOf("nama") !== -1 || h.indexOf("karyawan") !== -1 || h.indexOf("pegawai") !== -1; });
+  const idxItem = headers.findIndex(function(h) { return h.indexOf("item") !== -1 || h.indexOf("keterangan") !== -1 || h.indexOf("uraian") !== -1 || h.indexOf("deskripsi") !== -1; });
+  const idxNominal = headers.findIndex(function(h) { return h.indexOf("nominal") !== -1 || h.indexOf("jumlah") !== -1 || h.indexOf("komisi") !== -1 || h.indexOf("total") !== -1; });
+
+  const defaultWaktu = new Date(p.tanggal || new Date());
+  const defaultItem = (p.item || p.keterangan || "Komisi Tambahan").toString().trim();
+  const newRows = [];
+
+  for (let i = 0; i < entries.length; i++) {
+    const en = entries[i];
+    const nom = cleanNumBackend(en.nominal);
+    if (!nom || nom <= 0) continue;
+    const rowArr = new Array(numCols).fill("");
+    rowArr[idxWaktu !== -1 ? idxWaktu : 0] = en.tanggal ? new Date(en.tanggal) : defaultWaktu;
+    if (idxEmail !== -1) rowArr[idxEmail] = (en.email || "").toString().toLowerCase().trim();
+    if (idxNama !== -1) rowArr[idxNama] = (en.nama || "").toString().trim();
+    if (idxItem !== -1) rowArr[idxItem] = (en.item || defaultItem).toString().trim();
+    rowArr[idxNominal !== -1 ? idxNominal : 4] = nom;
+    newRows.push(rowArr);
+  }
+
+  if (newRows.length > 0) {
+    sh.getRange(sh.getLastRow() + 1, 1, newRows.length, numCols).setValues(newRows);
+  }
+
+  return response({
+    status: "sukses",
+    count: newRows.length,
+    message: newRows.length + " komisi tambahan berhasil disimpan"
+  });
+}
+
 function deleteKomisiTambahan(p) {
   const ss = getSS();
   if (!ss) return response({ status: "error", message: "Sheet not accessible" });
@@ -3040,10 +3098,14 @@ function syncPosKluto(p) {
       const idxInv = headers.findIndex(function(h) { return h.indexOf("invoice") !== -1 || h.indexOf("nota") !== -1; });
       const idxPeg = headers.findIndex(function(h) { return h.indexOf("pegawai") !== -1 || h.indexOf("nama") !== -1 || h.indexOf("karyawan") !== -1 || h === "komisi"; });
       const idxItem = headers.findIndex(function(h) { return h.indexOf("item") !== -1 || h.indexOf("produk") !== -1; });
+      const idxSku = headers.findIndex(function(h) { return h.indexOf("sku") !== -1 || h.indexOf("kode") !== -1; });
       const idxQty = headers.findIndex(function(h) { return h.indexOf("jumlah") !== -1 || h.indexOf("qty") !== -1; });
       const idxHarga = headers.findIndex(function(h) { return h.indexOf("harga_item") !== -1 || h.indexOf("harga item") !== -1 || h === "harga"; });
-      const idxTotal = headers.findIndex(function(h) { return h.indexOf("total") !== -1; });
+      const idxTotal = headers.findIndex(function(h) { return h.indexOf("total_harga") !== -1 || h.indexOf("total harga") !== -1 || h === "total"; });
       const idxCabang = headers.findIndex(function(h) { return h.indexOf("cabang") !== -1; });
+      const idxPembayaran = headers.findIndex(function(h) { return h.indexOf("pembayaran") !== -1; });
+      const idxCustomer = headers.findIndex(function(h) { return h === "customer" || h.indexOf("pelanggan") !== -1; });
+      const idxKasir = headers.findIndex(function(h) { return h.indexOf("kasir") !== -1; });
 
       const syncedDatesMap = {};
       if (defaultDateKey) syncedDatesMap[defaultDateKey] = true;
@@ -3099,10 +3161,14 @@ function syncPosKluto(p) {
         if (idxInv !== -1) newRow[idxInv] = item.no_invoice || "";
         newRow[idxPeg !== -1 ? idxPeg : 2] = item.pegawai || item.nama || "";
         newRow[idxItem !== -1 ? idxItem : 3] = item.item || item.produk || "";
+        if (idxSku !== -1) newRow[idxSku] = item.sku || item.SKU || "";
         newRow[idxQty !== -1 ? idxQty : 4] = qty;
         newRow[idxHarga !== -1 ? idxHarga : 5] = hrg;
         if (idxTotal !== -1) newRow[idxTotal] = cleanNumBackend(item.total_harga || (hrg * qty));
         if (idxCabang !== -1) newRow[idxCabang] = item.cabang || "";
+        if (idxPembayaran !== -1 && item.pembayaran) newRow[idxPembayaran] = item.pembayaran;
+        if (idxCustomer !== -1 && item.customer) newRow[idxCustomer] = item.customer;
+        if (idxKasir !== -1 && item.kasir) newRow[idxKasir] = item.kasir;
         keptProdRows.push(newRow);
         addedProduk++;
       });

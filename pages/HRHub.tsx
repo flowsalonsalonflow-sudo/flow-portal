@@ -12,6 +12,7 @@ import {
   DollarSign, 
   Wallet,
   ChevronRight,
+  ChevronDown,
   Search,
   Calendar,
   X,
@@ -403,6 +404,25 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
     data: { tanggal: new Date().toISOString().slice(0, 10), item: "", nominal: "", email: "", nama: "" }
   });
   const [isSubmittingKomisiTambahan, setIsSubmittingKomisiTambahan] = useState(false);
+  const [showBulkMenu, setShowBulkMenu] = useState(false);
+  const [bulkKomisiTambahanDialog, setBulkKomisiTambahanDialog] = useState<{
+    show: boolean;
+    tanggal: string;
+    item: string;
+    defaultNominal: string;
+    branchFilter: string;
+    searchQuery: string;
+    selectedMap: Record<string, string>;
+  }>({
+    show: false,
+    tanggal: new Date().toISOString().slice(0, 10),
+    item: '',
+    defaultNominal: '50000',
+    branchFilter: 'All',
+    searchQuery: '',
+    selectedMap: {}
+  });
+  const [isUpdatingTime, setIsUpdatingTime] = useState(false);
 
   // State untuk Tarik Rentang POS Kluto & Anti-Double
   const [showKlutoSyncModal, setShowKlutoSyncModal] = useState(false);
@@ -1048,44 +1068,108 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
       return;
     }
     const cleanNominal = Number(String(komisiTambahanDialog.data.nominal).replace(/[^\d]/g, '')) || 0;
+    const activePeriod =
+      selectedSalaryStat?.month ||
+      selectedSalaryStat?.periode ||
+      selectedSalaryStat?.sourceMonth ||
+      Array.from(filterMonths)[0] ||
+      new Date().toISOString().slice(0, 7);
+    const normalizedTanggal =
+      parseSheetDate(komisiTambahanDialog.data.tanggal, activePeriod) ||
+      komisiTambahanDialog.data.tanggal ||
+      `${activePeriod}-01`;
+    const targetPeriod = normalizedTanggal.slice(0, 7) || activePeriod;
+
     try {
       setIsSubmittingKomisiTambahan(true);
       const res = await api.submitKomisiTambahan({
         ...komisiTambahanDialog.data,
+        tanggal: normalizedTanggal,
         nominal: cleanNominal,
         isEdit: komisiTambahanDialog.isEdit
       });
       if (res && res.status === 'sukses') {
-        setSelectedSalaryStat((prev: any) => {
-          if (!prev) return prev;
-          const oldList = Array.isArray(prev.komisi_tambahan_list) ? [...prev.komisi_tambahan_list] : [];
+        const targetEmailLow = (komisiTambahanDialog.data.email || selectedSalaryStat?.email || '').toLowerCase().trim();
+        const targetNamaLow = (komisiTambahanDialog.data.nama || selectedSalaryStat?.nama || '').toLowerCase().trim();
+
+        const updateEmpKomisiTambahanRow = (row: any) => {
+          const rowPer = row.month || row.periode || row.sourceMonth || activePeriod;
+          if (rowPer && rowPer !== targetPeriod && !komisiTambahanDialog.isEdit) return row;
+
+          const oldList = Array.isArray(row.komisi_tambahan_list) ? [...row.komisi_tambahan_list] : [];
           let nextList = oldList;
           if (komisiTambahanDialog.isEdit && komisiTambahanDialog.data.oldData) {
             const od = komisiTambahanDialog.data.oldData;
             nextList = oldList.map((it: any) =>
-              it === od || (it.item === od.item && Number(it.nominal) === Number(od.nominal) && it.tanggal === od.tanggal)
-                ? { item: komisiTambahanDialog.data.item, nominal: cleanNominal, tanggal: komisiTambahanDialog.data.tanggal }
+              it === od ||
+              ((it.item || it.keterangan) === (od.item || od.keterangan) &&
+                Number(it.nominal) === Number(od.nominal) &&
+                it.tanggal === od.tanggal)
+                ? {
+                    item: komisiTambahanDialog.data.item,
+                    keterangan: komisiTambahanDialog.data.item,
+                    nominal: cleanNominal,
+                    tanggal: normalizedTanggal
+                  }
                 : it
             );
           } else {
             nextList = [
               ...oldList,
-              { item: komisiTambahanDialog.data.item, nominal: cleanNominal, tanggal: komisiTambahanDialog.data.tanggal }
+              {
+                item: komisiTambahanDialog.data.item,
+                keterangan: komisiTambahanDialog.data.item,
+                nominal: cleanNominal,
+                tanggal: normalizedTanggal
+              }
             ];
           }
           const newTotalTambahan = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
-          const diff = newTotalTambahan - (Number(prev.komisi_tambahan) || 0);
+          const oldTotalTambahan =
+            typeof row.komisi_tambahan === 'number'
+              ? Number(row.komisi_tambahan) || 0
+              : oldList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
+          const diff = newTotalTambahan - oldTotalTambahan;
           return {
-            ...prev,
+            ...row,
             komisi_tambahan_list: nextList,
             komisi_tambahan: newTotalTambahan,
-            total_komisi: (Number(prev.total_komisi) || 0) + diff,
-            gaji_aktual: (Number(prev.gaji_aktual) || 0) + diff,
-            sisa_gaji: (Number(prev.sisa_gaji) || 0) + diff
+            total_komisi: (Number(row.total_komisi) || 0) + diff,
+            gaji_aktual: (Number(row.gaji_aktual) || 0) + diff,
+            sisa_gaji: (Number(row.sisa_gaji) || 0) + diff
           };
+        };
+
+        setSelectedSalaryStat((prev: any) => (prev ? updateEmpKomisiTambahanRow(prev) : prev));
+
+        setSalaryDetails((prev) => {
+          const next = prev.map((s: any) => {
+            const sEmail = (s.email || s.Email || '').toLowerCase().trim();
+            const sNama = (s.nama || s.Nama || '').toLowerCase().trim();
+            const isSameUser = (targetEmailLow && sEmail === targetEmailLow) || (targetNamaLow && sNama === targetNamaLow);
+            if (!isSameUser) return s;
+            return updateEmpKomisiTambahanRow(s);
+          });
+          hrHubMemoryCache.salaryDetails = next;
+          safeSetItem('glow_salary_details_cache', JSON.stringify(next));
+          return next;
         });
-        setKomisiTambahanDialog(prev => ({ ...prev, show: false }));
-        forceRefreshAllSalaryAndHistory();
+
+        Object.keys(salaryMonthCacheRef.current || {}).forEach((cacheKey) => {
+          const arr = salaryMonthCacheRef.current[cacheKey];
+          if (Array.isArray(arr)) {
+            salaryMonthCacheRef.current[cacheKey] = arr.map((s: any) => {
+              const sEmail = (s.email || s.Email || '').toLowerCase().trim();
+              const sNama = (s.nama || s.Nama || '').toLowerCase().trim();
+              const isSameUser = (targetEmailLow && sEmail === targetEmailLow) || (targetNamaLow && sNama === targetNamaLow);
+              if (!isSameUser) return s;
+              return updateEmpKomisiTambahanRow(s);
+            });
+            hrHubMemoryCache.salaryMonthCache[cacheKey] = salaryMonthCacheRef.current[cacheKey];
+          }
+        });
+
+        setKomisiTambahanDialog((prev) => ({ ...prev, show: false }));
       } else {
         alert(res?.message || "Gagal menyimpan komisi tambahan.");
       }
@@ -1098,40 +1182,241 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
   const handleKomisiTambahanDelete = async (komItem: any) => {
     if (!confirm(`Hapus komisi tambahan "${komItem.item || komItem.keterangan}" senilai Rp ${Number(komItem.nominal || 0).toLocaleString('id-ID')}?`)) return;
+    const activePeriod =
+      selectedSalaryStat?.month ||
+      selectedSalaryStat?.periode ||
+      selectedSalaryStat?.sourceMonth ||
+      Array.from(filterMonths)[0] ||
+      new Date().toISOString().slice(0, 7);
+    const normalizedTanggal =
+      parseSheetDate(komItem.tanggal, activePeriod) ||
+      String(komItem.tanggal || `${activePeriod}-01`);
+
     try {
       setIsSubmittingKomisiTambahan(true);
+      const targetEmail = selectedSalaryStat?.email || '';
+      const targetNama = selectedSalaryStat?.nama || '';
       const res = await api.deleteKomisiTambahan({
-        email: selectedSalaryStat?.email || '',
-        nama: selectedSalaryStat?.nama || '',
-        tanggal: komItem.tanggal,
+        email: targetEmail,
+        nama: targetNama,
+        tanggal: normalizedTanggal,
         item: komItem.item || komItem.keterangan,
         nominal: komItem.nominal
       });
       if (res && res.status === 'sukses') {
-        setSelectedSalaryStat((prev: any) => {
-          if (!prev) return prev;
-          const oldList = Array.isArray(prev.komisi_tambahan_list) ? prev.komisi_tambahan_list : [];
-          const nextList = oldList.filter(
-            (it: any) => !(it.item === komItem.item && Number(it.nominal) === Number(komItem.nominal) && it.tanggal === komItem.tanggal)
-          );
+        const targetEmailLow = targetEmail.toLowerCase().trim();
+        const targetNamaLow = targetNama.toLowerCase().trim();
+
+        const updateEmpAfterDeleteKomisi = (row: any) => {
+          const oldList = Array.isArray(row.komisi_tambahan_list) ? [...row.komisi_tambahan_list] : [];
+          let removedOne = false;
+          const nextList = oldList.filter((it: any) => {
+            if (removedOne) return true;
+            const itDate = parseSheetDate(it.tanggal, activePeriod) || String(it.tanggal || '');
+            const itItem = String(it.item || it.keterangan || '').toLowerCase().trim();
+            const targetItem = String(komItem.item || komItem.keterangan || '').toLowerCase().trim();
+            const isMatch =
+              it === komItem ||
+              (itItem === targetItem &&
+                Math.abs((Number(it.nominal) || 0) - (Number(komItem.nominal) || 0)) < 1 &&
+                (!itDate || !normalizedTanggal || itDate === normalizedTanggal));
+            if (isMatch) {
+              removedOne = true;
+              return false;
+            }
+            return true;
+          });
           const newTotalTambahan = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
-          const diff = newTotalTambahan - (Number(prev.komisi_tambahan) || 0);
+          const oldTotalTambahan =
+            typeof row.komisi_tambahan === 'number'
+              ? Number(row.komisi_tambahan) || 0
+              : oldList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
+          const diff = newTotalTambahan - oldTotalTambahan;
           return {
-            ...prev,
+            ...row,
             komisi_tambahan_list: nextList,
             komisi_tambahan: newTotalTambahan,
-            total_komisi: (Number(prev.total_komisi) || 0) + diff,
-            gaji_aktual: (Number(prev.gaji_aktual) || 0) + diff,
-            sisa_gaji: (Number(prev.sisa_gaji) || 0) + diff
+            total_komisi: (Number(row.total_komisi) || 0) + diff,
+            gaji_aktual: (Number(row.gaji_aktual) || 0) + diff,
+            sisa_gaji: (Number(row.sisa_gaji) || 0) + diff
           };
+        };
+
+        setSelectedSalaryStat((prev: any) => (prev ? updateEmpAfterDeleteKomisi(prev) : prev));
+
+        setSalaryDetails((prev) => {
+          const next = prev.map((s: any) => {
+            const sEmail = (s.email || s.Email || '').toLowerCase().trim();
+            const sNama = (s.nama || s.Nama || '').toLowerCase().trim();
+            const isSameUser = (targetEmailLow && sEmail === targetEmailLow) || (targetNamaLow && sNama === targetNamaLow);
+            if (!isSameUser) return s;
+            return updateEmpAfterDeleteKomisi(s);
+          });
+          hrHubMemoryCache.salaryDetails = next;
+          safeSetItem('glow_salary_details_cache', JSON.stringify(next));
+          return next;
         });
-        setKomisiTambahanDialog(prev => ({ ...prev, show: false }));
-        forceRefreshAllSalaryAndHistory();
+
+        Object.keys(salaryMonthCacheRef.current || {}).forEach((cacheKey) => {
+          const arr = salaryMonthCacheRef.current[cacheKey];
+          if (Array.isArray(arr)) {
+            salaryMonthCacheRef.current[cacheKey] = arr.map((s: any) => {
+              const sEmail = (s.email || s.Email || '').toLowerCase().trim();
+              const sNama = (s.nama || s.Nama || '').toLowerCase().trim();
+              const isSameUser = (targetEmailLow && sEmail === targetEmailLow) || (targetNamaLow && sNama === targetNamaLow);
+              if (!isSameUser) return s;
+              return updateEmpAfterDeleteKomisi(s);
+            });
+            hrHubMemoryCache.salaryMonthCache[cacheKey] = salaryMonthCacheRef.current[cacheKey];
+          }
+        });
+
+        setKomisiTambahanDialog((prev) => ({ ...prev, show: false }));
       } else {
         alert(res?.message || "Gagal menghapus komisi tambahan.");
       }
     } catch (err: any) {
       alert("Terjadi kesalahan: " + (err?.message || "Gagal menghapus komisi tambahan"));
+    } finally {
+      setIsSubmittingKomisiTambahan(false);
+    }
+  };
+
+  const handleBulkKomisiTambahanSubmit = async () => {
+    const cleanItem = bulkKomisiTambahanDialog.item.trim();
+    if (!cleanItem) {
+      alert("Harap isi keterangan komisi tambahan (contoh: Lembur / Bonus Target / Event).");
+      return;
+    }
+    const selectedKeys = Object.keys(bulkKomisiTambahanDialog.selectedMap);
+    if (selectedKeys.length === 0) {
+      alert("Harap centang minimal 1 karyawan.");
+      return;
+    }
+
+    const activePeriod = Array.from(filterMonths)[0] || new Date().toISOString().slice(0, 7);
+    const normalizedTanggal =
+      parseSheetDate(bulkKomisiTambahanDialog.tanggal, activePeriod) ||
+      bulkKomisiTambahanDialog.tanggal ||
+      `${activePeriod}-01`;
+    const targetPeriod = normalizedTanggal.slice(0, 7) || activePeriod;
+
+    const candidateMap = new Map<string, { email: string; nama: string }>();
+    dashboardData.gajiStats.forEach((g: any) => {
+      const k = (g.email || g.nama || '').toLowerCase().trim();
+      if (k) candidateMap.set(k, { email: g.email || '', nama: g.nama || '' });
+    });
+    employeeData.forEach((e: any) => {
+      const email = e.Email || e.email || '';
+      const nama = e.Nama || e.nama || '';
+      const k = (email || nama).toLowerCase().trim();
+      if (k && !candidateMap.has(k)) {
+        candidateMap.set(k, { email, nama });
+      }
+    });
+
+    const entries: Array<{ email: string; nama: string; nominal: number; item: string; tanggal: string }> = [];
+    for (const key of selectedKeys) {
+      const empInfo = candidateMap.get(key);
+      const nom =
+        Number(
+          String(
+            bulkKomisiTambahanDialog.selectedMap[key] || bulkKomisiTambahanDialog.defaultNominal || 0
+          ).replace(/[^\d]/g, '')
+        ) || 0;
+      if (empInfo && nom > 0) {
+        entries.push({
+          email: empInfo.email,
+          nama: empInfo.nama,
+          nominal: nom,
+          item: cleanItem,
+          tanggal: normalizedTanggal
+        });
+      }
+    }
+
+    if (entries.length === 0) {
+      alert("Nominal komisi tambahan harus lebih dari 0.");
+      return;
+    }
+
+    try {
+      setIsSubmittingKomisiTambahan(true);
+      const res = await api.submitKomisiTambahanBatch({
+        tanggal: normalizedTanggal,
+        item: cleanItem,
+        entries
+      });
+
+      if (res && res.status === 'sukses') {
+        const entryByEmail = new Map<string, { nominal: number; item: string; tanggal: string }>();
+        const entryByNama = new Map<string, { nominal: number; item: string; tanggal: string }>();
+        entries.forEach((en) => {
+          if (en.email) entryByEmail.set(en.email.toLowerCase().trim(), en);
+          if (en.nama) entryByNama.set(en.nama.toLowerCase().trim(), en);
+        });
+
+        const applyBulkKomisiToRow = (row: any) => {
+          const rowPer = row.month || row.periode || row.sourceMonth || activePeriod;
+          if (rowPer && rowPer !== targetPeriod) return row;
+          const rEmail = (row.email || row.Email || '').toLowerCase().trim();
+          const rNama = (row.nama || row.Nama || '').toLowerCase().trim();
+          const matchedEntry = (rEmail && entryByEmail.get(rEmail)) || (rNama && entryByNama.get(rNama));
+          if (!matchedEntry) return row;
+
+          const oldList = Array.isArray(row.komisi_tambahan_list) ? [...row.komisi_tambahan_list] : [];
+          const nextList = [
+            ...oldList,
+            {
+              item: matchedEntry.item,
+              keterangan: matchedEntry.item,
+              nominal: matchedEntry.nominal,
+              tanggal: matchedEntry.tanggal
+            }
+          ];
+          const newTotalTambahan = nextList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
+          const oldTotalTambahan =
+            typeof row.komisi_tambahan === 'number'
+              ? Number(row.komisi_tambahan) || 0
+              : oldList.reduce((acc: number, cur: any) => acc + (Number(cur.nominal) || 0), 0);
+          const diff = newTotalTambahan - oldTotalTambahan;
+          return {
+            ...row,
+            komisi_tambahan_list: nextList,
+            komisi_tambahan: newTotalTambahan,
+            total_komisi: (Number(row.total_komisi) || 0) + diff,
+            gaji_aktual: (Number(row.gaji_aktual) || 0) + diff,
+            sisa_gaji: (Number(row.sisa_gaji) || 0) + diff
+          };
+        };
+
+        setSelectedSalaryStat((prev: any) => (prev ? applyBulkKomisiToRow(prev) : prev));
+
+        setSalaryDetails((prev) => {
+          const next = prev.map((s: any) => applyBulkKomisiToRow(s));
+          hrHubMemoryCache.salaryDetails = next;
+          safeSetItem('glow_salary_details_cache', JSON.stringify(next));
+          return next;
+        });
+
+        Object.keys(salaryMonthCacheRef.current || {}).forEach((cacheKey) => {
+          const arr = salaryMonthCacheRef.current[cacheKey];
+          if (Array.isArray(arr)) {
+            salaryMonthCacheRef.current[cacheKey] = arr.map((s: any) => applyBulkKomisiToRow(s));
+            hrHubMemoryCache.salaryMonthCache[cacheKey] = salaryMonthCacheRef.current[cacheKey];
+          }
+        });
+
+        setBulkKomisiTambahanDialog((prev) => ({
+          ...prev,
+          show: false,
+          selectedMap: {}
+        }));
+      } else {
+        alert(res?.message || "Gagal menyimpan komisi tambahan massal");
+      }
+    } catch (err: any) {
+      alert("Terjadi kesalahan: " + err.message);
     } finally {
       setIsSubmittingKomisiTambahan(false);
     }
@@ -1926,16 +2211,17 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
   const handleTimeUpdate = async () => {
     if (!editingEntry || !newTimeVal) return;
-    
+
     // Check if branch selection is needed for new entry
-    if (editingEntry.current === '--:--' && !editingEntry.existingCabang && !selectedEditCabang) {
+    if ((editingEntry.current === '-:-' || editingEntry.current === '--:--') && !editingEntry.existingCabang && !selectedEditCabang) {
       alert("Silakan pilih cabang terlebih dahulu.");
       return;
     }
 
     try {
-      setIsSyncing(true);
+      setIsUpdatingTime(true);
       const parsedTanggal = parseSheetDate(editingEntry.waktu);
+      const chosenCabang = editingEntry.existingCabang || selectedEditCabang || '';
       const res = await api.updateAbsen({
         nama: editingEntry.nama,
         email: editingEntry.email || '',
@@ -1943,37 +2229,72 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
         waktu: editingEntry.waktu,
         jenis: editingEntry.jenis,
         newTime: newTimeVal,
-        cabang: editingEntry.existingCabang || selectedEditCabang
+        cabang: chosenCabang
       });
 
-      if (res.status === 'sukses') {
-        // Optimistic update
-        setAttendanceData(prev => {
-          const next = prev.map(a => {
-            const isTarget = (a.Nama || '').toLowerCase().trim() === editingEntry.nama.toLowerCase().trim() && 
-                             (a.Waktu === editingEntry.waktu || a.waktu === editingEntry.waktu || a.timestamp === editingEntry.waktu || (parsedTanggal && a.Tanggal === parsedTanggal)) &&
-                             ((a.Jenis || a.jenis || '').toLowerCase() === editingEntry.jenis.toLowerCase());
-            
+      if (res && res.status === 'sukses') {
+        const targetNameLow = editingEntry.nama.toLowerCase().trim();
+        const targetJenisLow = editingEntry.jenis.toLowerCase().trim();
+
+        setAttendanceData((prev) => {
+          let matchedAny = false;
+          const next = prev.map((a) => {
+            const isTarget =
+              (a.Nama || a.nama || '').toLowerCase().trim() === targetNameLow &&
+              (a.Waktu === editingEntry.waktu ||
+                a.waktu === editingEntry.waktu ||
+                a.timestamp === editingEntry.waktu ||
+                (parsedTanggal && a.Tanggal === parsedTanggal)) &&
+              (a.Jenis || a.jenis || '').toLowerCase().trim() === targetJenisLow;
+
             if (isTarget) {
+              matchedAny = true;
               return {
                 ...a,
-                Jam: newTimeVal
+                Jam: newTimeVal,
+                ...(parsedTanggal
+                  ? {
+                      Waktu: `${parsedTanggal}T${newTimeVal}:00`,
+                      waktu: `${parsedTanggal}T${newTimeVal}:00`
+                    }
+                  : {}),
+                ...(chosenCabang ? { Cabang: chosenCabang, cabang: chosenCabang } : {})
               };
             }
             return a;
           });
+
+          if (!matchedAny && parsedTanggal) {
+            next.unshift({
+              Waktu: `${parsedTanggal}T${newTimeVal}:00`,
+              waktu: `${parsedTanggal}T${newTimeVal}:00`,
+              Tanggal: parsedTanggal,
+              Jam: newTimeVal,
+              Nama: editingEntry.nama,
+              nama: editingEntry.nama,
+              email: editingEntry.email || '',
+              Jenis: editingEntry.jenis,
+              jenis: editingEntry.jenis,
+              Shift: 'Pagi',
+              shift: 'Pagi',
+              Cabang: chosenCabang,
+              cabang: chosenCabang,
+              Status: targetJenisLow === 'masuk' ? 'Hadir' : 'Pulang'
+            });
+          }
+
           hrHubMemoryCache.attendanceData = next;
           return next;
         });
-        
+
         setEditingEntry(null);
       } else {
-        alert("Gagal: " + res.message);
+        alert("Gagal: " + (res?.message || "Tidak dapat menyimpan jam absen"));
       }
     } catch (e: any) {
       alert("Error: " + e.message);
     } finally {
-      setIsSyncing(false);
+      setIsUpdatingTime(false);
     }
   };
 
@@ -4571,29 +4892,91 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
               className="space-y-5"
             >
                <div className="flex flex-col gap-2 pl-1 mb-4">
-                   <div className="flex items-center justify-between">
+                   <div className="flex items-center justify-between relative">
                        <h2 className="text-xl font-medium uppercase text-white tracking-widest">Gaji</h2>
-                       <button
-                         type="button"
-                         onClick={() => {
-                           const activePeriod = Array.from(filterMonths)[0] || new Date().toISOString().slice(0, 7);
-                           const todayISO = new Date().toISOString().slice(0, 10);
-                           const defaultDate = todayISO.startsWith(activePeriod) ? todayISO : `${activePeriod}-01`;
-                           setBulkKasbonDialog({
-                             show: true,
-                             tanggal: defaultDate,
-                             item: '',
-                             defaultNominal: '150000',
-                             branchFilter: selectedBranches.size === 1 ? Array.from(selectedBranches)[0] : 'All',
-                             searchQuery: '',
-                             selectedMap: {}
-                           });
-                         }}
-                         className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-[10px] font-medium uppercase tracking-widest transition-all shadow-lg shadow-emerald-500/10 active:scale-95"
-                       >
-                         <Plus size={13} />
-                         <span>Kasbon Massal</span>
-                       </button>
+                       <div className="relative">
+                         <button
+                           type="button"
+                           onClick={() => setShowBulkMenu((prev) => !prev)}
+                           className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-[10px] font-medium uppercase tracking-widest transition-all shadow-lg shadow-emerald-500/10 active:scale-95"
+                         >
+                           <Plus size={13} />
+                           <span>Massal</span>
+                           <ChevronDown size={12} className={`transition-transform duration-200 ${showBulkMenu ? 'rotate-180' : ''}`} />
+                         </button>
+
+                         <AnimatePresence>
+                           {showBulkMenu && (
+                             <>
+                               <div
+                                 className="fixed inset-0 z-[105]"
+                                 onClick={() => setShowBulkMenu(false)}
+                               />
+                               <motion.div
+                                 initial={{ opacity: 0, y: 6, scale: 0.95 }}
+                                 animate={{ opacity: 1, y: 0, scale: 1 }}
+                                 exit={{ opacity: 0, y: 6, scale: 0.95 }}
+                                 transition={{ duration: 0.15 }}
+                                 className="absolute right-0 mt-2 w-52 rounded-2xl bg-zinc-900/95 backdrop-blur-2xl border border-emerald-500/30 shadow-2xl p-1.5 z-[110] flex flex-col gap-1"
+                               >
+                                 <button
+                                   type="button"
+                                   onClick={() => {
+                                     setShowBulkMenu(false);
+                                     const activePeriod = Array.from(filterMonths)[0] || new Date().toISOString().slice(0, 7);
+                                     const todayISO = new Date().toISOString().slice(0, 10);
+                                     const defaultDate = todayISO.startsWith(activePeriod) ? todayISO : `${activePeriod}-01`;
+                                     setBulkKasbonDialog({
+                                       show: true,
+                                       tanggal: defaultDate,
+                                       item: '',
+                                       defaultNominal: '150000',
+                                       branchFilter: selectedBranches.size === 1 && !selectedBranches.has('Semua') ? Array.from(selectedBranches)[0] : 'All',
+                                       searchQuery: '',
+                                       selectedMap: {}
+                                     });
+                                   }}
+                                   className="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-emerald-500/15 text-white/90 hover:text-emerald-300 transition-all flex items-center justify-between group"
+                                 >
+                                   <div>
+                                     <p className="text-[11px] font-medium uppercase tracking-wider">Kasbon Massal</p>
+                                     <p className="text-[9px] text-white/40 group-hover:text-emerald-300/70">Potongan kasbon banyak staf</p>
+                                   </div>
+                                   <Plus size={13} className="text-emerald-400 shrink-0" />
+                                 </button>
+
+                                 <div className="h-px bg-white/10 mx-2" />
+
+                                 <button
+                                   type="button"
+                                   onClick={() => {
+                                     setShowBulkMenu(false);
+                                     const activePeriod = Array.from(filterMonths)[0] || new Date().toISOString().slice(0, 7);
+                                     const todayISO = new Date().toISOString().slice(0, 10);
+                                     const defaultDate = todayISO.startsWith(activePeriod) ? todayISO : `${activePeriod}-01`;
+                                     setBulkKomisiTambahanDialog({
+                                       show: true,
+                                       tanggal: defaultDate,
+                                       item: '',
+                                       defaultNominal: '50000',
+                                       branchFilter: selectedBranches.size === 1 && !selectedBranches.has('Semua') ? Array.from(selectedBranches)[0] : 'All',
+                                       searchQuery: '',
+                                       selectedMap: {}
+                                     });
+                                   }}
+                                   className="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-emerald-500/15 text-white/90 hover:text-emerald-300 transition-all flex items-center justify-between group"
+                                 >
+                                   <div>
+                                     <p className="text-[11px] font-medium uppercase tracking-wider">Komisi Tambahan Massal</p>
+                                     <p className="text-[9px] text-white/40 group-hover:text-emerald-300/70">Bonus / lembur banyak staf</p>
+                                   </div>
+                                   <Plus size={13} className="text-emerald-400 shrink-0" />
+                                 </button>
+                               </motion.div>
+                             </>
+                           )}
+                         </AnimatePresence>
+                       </div>
                    </div>
                    
                    <div className="flex items-center justify-between mt-1">
@@ -7448,30 +7831,57 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
 
                 {commissionTab === 'tambahan' && (
                   <div className="space-y-4">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <h4 className="text-[10px] font-semibold uppercase tracking-[0.2em] text-white/40 italic">
                         KOMISI TAMBAHAN
                       </h4>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setKomisiTambahanDialog({
-                            show: true,
-                            isEdit: false,
-                            data: {
-                              tanggal: new Date().toISOString().slice(0, 10),
-                              item: "",
-                              nominal: "",
-                              email: selectedSalaryStat?.email || "",
-                              nama: selectedSalaryStat?.nama || ""
-                            }
-                          })
-                        }
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 border border-emerald-500/30 text-[10px] font-semibold uppercase tracking-wider transition-all active:scale-95"
-                      >
-                        <Plus size={12} />
-                        <span>Tambah Komisi</span>
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const activePeriod =
+                              selectedSalaryStat?.month ||
+                              selectedSalaryStat?.periode ||
+                              Array.from(filterMonths)[0] ||
+                              new Date().toISOString().slice(0, 7);
+                            const todayISO = new Date().toISOString().slice(0, 10);
+                            const defaultDate = todayISO.startsWith(activePeriod) ? todayISO : `${activePeriod}-01`;
+                            setBulkKomisiTambahanDialog({
+                              show: true,
+                              tanggal: defaultDate,
+                              item: '',
+                              defaultNominal: '50000',
+                              branchFilter: 'All',
+                              searchQuery: '',
+                              selectedMap: {}
+                            });
+                          }}
+                          className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-emerald-300 border border-white/10 text-[10px] font-semibold uppercase tracking-wider transition-all active:scale-95"
+                        >
+                          <Plus size={11} />
+                          <span>Massal</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setKomisiTambahanDialog({
+                              show: true,
+                              isEdit: false,
+                              data: {
+                                tanggal: new Date().toISOString().slice(0, 10),
+                                item: "",
+                                nominal: "",
+                                email: selectedSalaryStat?.email || "",
+                                nama: selectedSalaryStat?.nama || ""
+                              }
+                            })
+                          }
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 border border-emerald-500/30 text-[10px] font-semibold uppercase tracking-wider transition-all active:scale-95"
+                        >
+                          <Plus size={12} />
+                          <span>Tambah Komisi</span>
+                        </button>
+                      </div>
                     </div>
                     
                     <div className="space-y-3 max-h-[480px] overflow-y-auto no-scrollbar pr-1">
@@ -7648,10 +8058,10 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
                       </button>
                       <button 
                         onClick={handleTimeUpdate}
-                        disabled={isSyncing}
+                        disabled={isUpdatingTime}
                         className="py-4 text-[9px] font-medium uppercase tracking-widest bg-emerald-500 text-zinc-950 rounded-2xl shadow-xl shadow-emerald-500/20 disabled:opacity-50 active:scale-95 transition-all"
                       >
-                        {isSyncing ? "Saving..." : "Simpan"}
+                        {isUpdatingTime ? "Menyimpan..." : "Simpan"}
                       </button>
                    </div>
                 </div>
@@ -8541,6 +8951,361 @@ export const HRHub: React.FC<{ externalSelectedStat?: any, onExternalSelect?: (v
             </motion.div>
           </motion.div>
         )}
+      </AnimatePresence>
+
+      {/* KOMISI TAMBAHAN MASSAL (BANYAK KARYAWAN SEKALIGUS) MODAL */}
+      <AnimatePresence>
+        {bulkKomisiTambahanDialog.show && (() => {
+          const allCandidates = dashboardData.gajiStats
+            .map((g: any) => ({
+              key: (g.email || g.nama || '').toLowerCase().trim(),
+              email: g.email || '',
+              nama: g.nama || '',
+              cabang: g.cabang || '-',
+              komisi_tambahan: Number(g.komisi_tambahan) || 0
+            }))
+            .filter((c: any) => c.key && c.nama);
+
+          const filteredCandidates = allCandidates.filter((c: any) => {
+            const matchBranch =
+              bulkKomisiTambahanDialog.branchFilter === 'All' ||
+              (c.cabang || '').toLowerCase() === bulkKomisiTambahanDialog.branchFilter.toLowerCase();
+            const q = bulkKomisiTambahanDialog.searchQuery.toLowerCase().trim();
+            const matchSearch = !q || c.nama.toLowerCase().includes(q) || c.cabang.toLowerCase().includes(q);
+            return matchBranch && matchSearch;
+          });
+
+          const selectedKeys = Object.keys(bulkKomisiTambahanDialog.selectedMap);
+          const totalSelectedRp = selectedKeys.reduce(
+            (sum, k) => sum + (Number(String(bulkKomisiTambahanDialog.selectedMap[k] || 0).replace(/[^\d]/g, '')) || 0),
+            0
+          );
+
+          return (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-[215] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 sm:p-6"
+              onClick={() => setBulkKomisiTambahanDialog((prev) => ({ ...prev, show: false }))}
+            >
+              <motion.div
+                initial={{ scale: 0.92, opacity: 0, y: 20 }}
+                animate={{ scale: 1, opacity: 1, y: 0 }}
+                exit={{ scale: 0.92, opacity: 0, y: 20 }}
+                className="w-full max-w-lg max-h-[90vh] flex flex-col !bg-zinc-900/95 !backdrop-blur-3xl !rounded-[28px] p-5 sm:p-6 shadow-2xl border border-emerald-500/20"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-4 opacity-50 shrink-0" />
+                <div className="flex items-center justify-between border-b border-white/10 pb-3 mb-4 shrink-0">
+                  <div>
+                    <h3 className="text-emerald-400 font-medium uppercase text-[11px] tracking-[0.22em] italic">
+                      Input Komisi Tambahan Massal
+                    </h3>
+                    <p className="text-[10px] text-white/50 mt-0.5">
+                      Tambahkan komisi tambahan / bonus untuk banyak karyawan sekaligus • Periode {(bulkKomisiTambahanDialog.tanggal || '').slice(0, 7)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBulkKomisiTambahanDialog((prev) => ({ ...prev, show: false }))}
+                    className="p-1.5 rounded-full bg-white/5 hover:bg-white/10 text-white/60 hover:text-white"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                {/* FORM PENGATURAN UMUM (TANGGAL, NOMINAL DEFAULT) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3 shrink-0">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.2em] ml-1">
+                      Tanggal Komisi Tambahan
+                    </label>
+                    <input
+                      type="date"
+                      value={bulkKomisiTambahanDialog.tanggal}
+                      onChange={(e) =>
+                        setBulkKomisiTambahanDialog((prev) => ({ ...prev, tanggal: e.target.value }))
+                      }
+                      className="bg-white/10 border border-white/20 rounded-xl py-2.5 px-3 text-xs font-medium text-white outline-none focus:border-emerald-500/50"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.2em] ml-1">
+                      Nominal Default / Orang (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      value={bulkKomisiTambahanDialog.defaultNominal}
+                      onChange={(e) => {
+                        const nextDef = e.target.value;
+                        setBulkKomisiTambahanDialog((prev) => {
+                          const updatedMap: Record<string, string> = {};
+                          Object.keys(prev.selectedMap).forEach((k) => {
+                            updatedMap[k] =
+                              prev.selectedMap[k] === prev.defaultNominal ? nextDef : prev.selectedMap[k];
+                          });
+                          return {
+                            ...prev,
+                            defaultNominal: nextDef,
+                            selectedMap: updatedMap
+                          };
+                        });
+                      }}
+                      placeholder="50000"
+                      className="bg-white/10 border border-white/20 rounded-xl py-2.5 px-3 text-xs font-mono text-white outline-none focus:border-emerald-500/50"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5 mb-3 shrink-0">
+                  <label className="text-[8px] font-medium text-emerald-400 uppercase tracking-[0.2em] ml-1">
+                    Keterangan Komisi / Bonus
+                  </label>
+                  <input
+                    type="text"
+                    value={bulkKomisiTambahanDialog.item}
+                    onChange={(e) =>
+                      setBulkKomisiTambahanDialog((prev) => ({ ...prev, item: e.target.value }))
+                    }
+                    placeholder="Contoh: Lembur / Bonus Target / Event Luar / Insentif"
+                    className="bg-white/10 border border-white/20 rounded-xl py-2.5 px-3.5 text-xs font-medium text-white outline-none focus:border-emerald-500/50"
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                    {['Lembur', 'Bonus Target', 'Insentif', 'Event Luar'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() =>
+                          setBulkKomisiTambahanDialog((prev) => ({ ...prev, item: preset }))
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-[9px] font-medium border transition-all ${
+                          bulkKomisiTambahanDialog.item.toLowerCase() === preset.toLowerCase()
+                            ? 'bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
+                            : 'bg-white/5 border-white/10 text-white/60 hover:text-white'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                    <span className="text-white/20 text-[9px] mx-0.5">|</span>
+                    {[25000, 50000, 100000, 150000].map((nomPreset) => (
+                      <button
+                        key={nomPreset}
+                        type="button"
+                        onClick={() =>
+                          setBulkKomisiTambahanDialog((prev) => {
+                            const nextDef = String(nomPreset);
+                            const updatedMap: Record<string, string> = {};
+                            Object.keys(prev.selectedMap).forEach((k) => {
+                              updatedMap[k] = nextDef;
+                            });
+                            return {
+                              ...prev,
+                              defaultNominal: nextDef,
+                              selectedMap: updatedMap
+                            };
+                          })
+                        }
+                        className={`px-2 py-1 rounded-lg text-[9px] font-mono border transition-all ${
+                          Number(bulkKomisiTambahanDialog.defaultNominal) === nomPreset
+                            ? 'bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
+                            : 'bg-white/5 border-white/10 text-white/60 hover:text-white'
+                        }`}
+                      >
+                        Rp {(nomPreset / 1000).toLocaleString('id-ID')}rb
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* FILTER CABANG, PENCARIAN & PILIH SEMUA */}
+                <div className="space-y-2 mb-2.5 shrink-0">
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                    {['All', ...Array.from(new Set(allCandidates.map((c: any) => c.cabang).filter(Boolean)))].map((br: any) => (
+                      <button
+                        key={br}
+                        type="button"
+                        onClick={() =>
+                          setBulkKomisiTambahanDialog((prev) => ({ ...prev, branchFilter: br }))
+                        }
+                        className={`px-2.5 py-1 rounded-full text-[9px] font-medium uppercase tracking-wider shrink-0 border transition-all ${
+                          bulkKomisiTambahanDialog.branchFilter === br
+                            ? 'bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
+                            : 'bg-white/5 border-white/10 text-white/50 hover:text-white'
+                        }`}
+                      >
+                        {br === 'All' ? 'Semua Cabang' : br}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search size={12} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/40" />
+                      <input
+                        type="text"
+                        value={bulkKomisiTambahanDialog.searchQuery}
+                        onChange={(e) =>
+                          setBulkKomisiTambahanDialog((prev) => ({ ...prev, searchQuery: e.target.value }))
+                        }
+                        placeholder="Cari nama karyawan..."
+                        className="w-full bg-white/5 border border-white/10 rounded-xl py-2 pl-8 pr-3 text-[11px] text-white outline-none focus:border-emerald-500/40"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkKomisiTambahanDialog((prev) => {
+                          const nextMap = { ...prev.selectedMap };
+                          filteredCandidates.forEach((c: any) => {
+                            if (!nextMap[c.key]) {
+                              nextMap[c.key] = prev.defaultNominal || '50000';
+                            }
+                          });
+                          return { ...prev, selectedMap: nextMap };
+                        });
+                      }}
+                      className="px-2.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[9px] font-medium uppercase tracking-wider shrink-0"
+                    >
+                      Pilih Semua ({filteredCandidates.length})
+                    </button>
+                    {selectedKeys.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBulkKomisiTambahanDialog((prev) => ({ ...prev, selectedMap: {} }))
+                        }
+                        className="px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/60 text-[9px] font-medium uppercase tracking-wider shrink-0"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* DAFTAR CHECKLIST KARYAWAN */}
+                <div
+                  className="flex-1 min-h-[160px] max-h-[300px] overflow-y-auto overscroll-contain touch-pan-y space-y-1.5 pr-1 border-y border-white/10 py-2.5"
+                  style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
+                >
+                  {filteredCandidates.length > 0 ? (
+                    filteredCandidates.map((emp: any) => {
+                      const isChecked = Object.prototype.hasOwnProperty.call(
+                        bulkKomisiTambahanDialog.selectedMap,
+                        emp.key
+                      );
+                      const empNominal =
+                        bulkKomisiTambahanDialog.selectedMap[emp.key] ?? bulkKomisiTambahanDialog.defaultNominal;
+                      return (
+                        <div
+                          key={emp.key}
+                          onClick={() => {
+                            setBulkKomisiTambahanDialog((prev) => {
+                              const nextMap = { ...prev.selectedMap };
+                              if (Object.prototype.hasOwnProperty.call(nextMap, emp.key)) {
+                                delete nextMap[emp.key];
+                              } else {
+                                nextMap[emp.key] = prev.defaultNominal || '50000';
+                              }
+                              return { ...prev, selectedMap: nextMap };
+                            });
+                          }}
+                          className={`flex items-center justify-between p-2.5 rounded-xl border transition-all cursor-pointer ${
+                            isChecked
+                              ? 'bg-emerald-500/15 border-emerald-500/40'
+                              : 'bg-white/[0.03] border-white/5 hover:bg-white/[0.07]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 pr-2">
+                            <div
+                              className={`w-4 h-4 rounded-md flex items-center justify-center border transition-all shrink-0 ${
+                                isChecked
+                                  ? 'bg-emerald-400 border-emerald-400 text-zinc-950'
+                                  : 'border-white/30 bg-white/5'
+                              }`}
+                            >
+                              {isChecked && <CheckCircle2 size={11} />}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-white truncate">{emp.nama}</p>
+                              <p className="text-[9px] text-white/40 uppercase tracking-wider">
+                                {emp.cabang}
+                                {emp.komisi_tambahan > 0
+                                  ? ` • Tambahan bln ini: +Rp ${emp.komisi_tambahan.toLocaleString('id-ID')}`
+                                  : ''}
+                              </p>
+                            </div>
+                          </div>
+
+                          {isChecked && (
+                            <div
+                              className="flex items-center gap-1 shrink-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <span className="text-[10px] text-emerald-300 font-mono">+Rp</span>
+                              <input
+                                type="number"
+                                value={empNominal}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setBulkKomisiTambahanDialog((prev) => ({
+                                    ...prev,
+                                    selectedMap: {
+                                      ...prev.selectedMap,
+                                      [emp.key]: val
+                                    }
+                                  }));
+                                }}
+                                className="w-24 bg-black/50 border border-emerald-500/40 rounded-lg py-1 px-2 text-xs font-mono text-white text-right outline-none focus:border-emerald-400"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <p className="text-center text-xs text-white/40 py-8 italic">
+                      Tidak ada karyawan ditemukan.
+                    </p>
+                  )}
+                </div>
+
+                {/* FOOTER RINGKASAN & TOMBOL SIMPAN */}
+                <div className="pt-3 mt-1 shrink-0 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs px-1">
+                    <span className="text-white/60">
+                      Terpilih: <strong className="text-white">{selectedKeys.length} Karyawan</strong>
+                    </span>
+                    <span className="font-mono text-emerald-400 font-medium">
+                      Total: +Rp {totalSelectedRp.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setBulkKomisiTambahanDialog((prev) => ({ ...prev, show: false }))}
+                      className="flex-1 py-3 text-[10px] font-medium uppercase tracking-widest text-white/60 hover:text-white transition-all bg-white/5 rounded-xl border border-white/10"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBulkKomisiTambahanSubmit}
+                      disabled={isSubmittingKomisiTambahan || selectedKeys.length === 0}
+                      className="flex-[2] py-3 text-[10px] font-medium uppercase tracking-widest text-zinc-950 bg-emerald-400 hover:bg-emerald-300 transition-all rounded-xl shadow-lg shadow-emerald-500/20 disabled:opacity-40"
+                    >
+                      {isSubmittingKomisiTambahan
+                        ? 'Menyimpan...'
+                        : `Simpan Semua (${selectedKeys.length} Orang)`}
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
       </AnimatePresence>
 
       {/* MODAL SYNC POS KLUTO (TARIK RENTANG TANGGAL & ANTI-DOUBLE) */}

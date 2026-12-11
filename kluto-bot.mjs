@@ -74,6 +74,11 @@ export function cleanStaffName(rawName) {
   const cleaned = String(rawName)
     .replace(/<[^>]*>/g, '')
     .replace(/\(sendiri\)/gi, '')
+    .replace(/\(berdua\)/gi, '')
+    .replace(/\(bertiga\)/gi, '')
+    .replace(/\(berempat\)/gi, '')
+    .replace(/\(dua\)/gi, '')
+    .replace(/\(tiga\)/gi, '')
     .replace(/\(bantu\)/gi, '')
     .replace(/\(sharing\)/gi, '')
     .replace(/^\d+\.\s*/, '')
@@ -485,7 +490,10 @@ export async function runKlutoSync(options = {}) {
               jumlah: qty,
               harga_item: harga,
               total_harga: qty * harga,
-              komisi: 0
+              komisi: 0,
+              pembayaran: String(trx.pembayaran_nama || trx.payment_name || trx.pembayaran || '').trim(),
+              customer: decodeHtmlText(trx.customer_nama || trx.customer_name || ''),
+              kasir: decodeHtmlText(trx.pegawai_nama || trx.kasir_nama || '')
             });
             branchProdCount++;
           }

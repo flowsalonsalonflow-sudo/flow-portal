@@ -273,7 +273,7 @@ function resolveKlutoHref(baseUrl, rawHref) {
 }
 
 function discoverMarketingLinks(dashHtml, baseUrl) {
-  const result = { promoUrl: '', paketUrl: '' };
+  const result = { promoUrl: '', paketUrl: '', birthdayUrl: '' };
   if (!dashHtml) return result;
   const linkRegex = /<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let m;
@@ -287,8 +287,182 @@ function discoverMarketingLinks(dashHtml, baseUrl) {
     if (!result.paketUrl && (label === 'paket layanan' || label === 'master paket layanan')) {
       result.paketUrl = resolveKlutoHref(baseUrl, href);
     }
+    if (
+      !result.birthdayUrl &&
+      (/ulang\s*tahun|birthday|ultah/i.test(label) || /ulang-tahun|birthday|ultah/i.test(href))
+    ) {
+      result.birthdayUrl = resolveKlutoHref(baseUrl, href);
+    }
   }
   return result;
+}
+
+function parseDobDayMonth(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s === '-' || /^0000/.test(s)) return null;
+  // ISO: YYYY-MM-DD
+  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (iso) {
+    const y = Number(iso[1]);
+    const mo = Number(iso[2]);
+    const d = Number(iso[3]);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return { day: d, month: mo, year: y > 1900 ? y : null };
+  }
+  // DD/MM/YYYY or DD-MM-YYYY (format Indonesia di Kluto: 23/4/2008)
+  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})(?:[-/](\d{2,4}))?/);
+  if (dmy) {
+    const d = Number(dmy[1]);
+    const mo = Number(dmy[2]);
+    const y = dmy[3] ? Number(dmy[3]) : null;
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return { day: d, month: mo, year: y && y > 1900 ? y : null };
+  }
+  // Named Indonesian/English month: "23 April 2008" or "23 Apr"
+  const monthNames = {
+    jan: 1, januari: 1, january: 1,
+    feb: 2, februari: 2, february: 2,
+    mar: 3, maret: 3, march: 3,
+    apr: 4, april: 4,
+    mei: 5, may: 5,
+    jun: 6, juni: 6, june: 6,
+    jul: 7, juli: 7, july: 7,
+    agu: 8, agt: 8, agustus: 8, aug: 8, august: 8,
+    sep: 9, sept: 9, september: 9,
+    okt: 10, oktober: 10, oct: 10, october: 10,
+    nov: 11, november: 11,
+    des: 12, desember: 12, dec: 12, december: 12
+  };
+  const named = s.toLowerCase().match(/(\d{1,2})\s+([a-z]{3,10})(?:\s+(\d{4}))?/);
+  if (named && monthNames[named[2]]) {
+    const d = Number(named[1]);
+    const mo = monthNames[named[2]];
+    const y = named[3] ? Number(named[3]) : null;
+    if (d >= 1 && d <= 31) return { day: d, month: mo, year: y };
+  }
+  return null;
+}
+
+async function fetchKlutoBirthdays({ baseUrl, cookieHeader, pageUrl, fallbackUrls, branchName }) {
+  const ua = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36';
+  const candidates = [pageUrl, ...(fallbackUrls || [])].filter(Boolean);
+  const items = [];
+  const seen = new Set();
+
+  const pushEntry = ({ custId, nama, hp, dobRaw }) => {
+    const cleanNama = decodeHtmlText(nama || '');
+    const cleanHp = String(hp || '').replace(/[^\d+]/g, '').trim();
+    const dob = parseDobDayMonth(dobRaw);
+    if (!cleanNama || !dob) return;
+    if (/no data|tidak ada data/i.test(cleanNama)) return;
+    const dedupKey = cleanHp ? `hp:${cleanHp}` : `nm:${cleanNama.toLowerCase()}_${dob.day}_${dob.month}`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+    items.push({
+      id: `${branchName.toLowerCase()}__${dedupKey}`,
+      cust_id: custId ? String(custId) : '',
+      nama: cleanNama,
+      hp: cleanHp,
+      dobRaw: String(dobRaw || '').trim(),
+      day: dob.day,
+      month: dob.month,
+      year: dob.year,
+      cabang: branchName
+    });
+  };
+
+  for (const url of candidates) {
+    try {
+      const resp = await fetch(url, { headers: { Cookie: cookieHeader, 'User-Agent': ua } });
+      if (!resp.ok) continue;
+      const html = await resp.text();
+      if (!html || html.length < 200) continue;
+
+      // 1. Cek AJAX endpoint DataTable jika ada
+      const ajaxMatch = html.match(/["']([^"']*pages\/[^"']*(?:data_table|data|list|get)[^"']*\.php[^"']*)["']/i);
+      if (ajaxMatch) {
+        const ajaxBase = resolveKlutoHref(baseUrl, ajaxMatch[1]);
+        const sep = ajaxBase.includes('?') ? '&' : '?';
+        const now = new Date();
+        const curMonth = String(now.getMonth() + 1).padStart(2, '0');
+        const nextMonth = String(((now.getMonth() + 1) % 12) + 1).padStart(2, '0');
+        const ajaxCandidates = [
+          `${ajaxBase}${sep}length=2000&start=0`,
+          `${ajaxBase}${sep}bulan=${curMonth}&length=2000&start=0`,
+          `${ajaxBase}${sep}month=${curMonth}&length=2000&start=0`,
+          `${ajaxBase}${sep}bulan=${nextMonth}&length=2000&start=0`
+        ];
+        for (const ajaxUrl of ajaxCandidates) {
+          try {
+            const ajaxResp = await fetch(ajaxUrl, { headers: { Cookie: cookieHeader, 'User-Agent': ua } });
+            const ajaxText = await ajaxResp.text();
+            if (ajaxText.trim().startsWith('{') || ajaxText.trim().startsWith('[')) {
+              const parsed = JSON.parse(ajaxText);
+              const rows = Array.isArray(parsed?.data) ? parsed.data : Array.isArray(parsed) ? parsed : [];
+              for (const row of rows) {
+                if (Array.isArray(row)) {
+                  const dobCell = row.find((c) => parseDobDayMonth(decodeHtmlText(c)));
+                  const hpCell = row.find((c) => /\b08\d{7,}|\b628\d{7,}/.test(String(c || '').replace(/[^\d]/g, '')));
+                  pushEntry({
+                    custId: '',
+                    nama: row[1] || row[0] || '',
+                    hp: hpCell || row[2] || '',
+                    dobRaw: dobCell || row[3] || ''
+                  });
+                } else if (row && typeof row === 'object') {
+                  pushEntry({
+                    custId: row.cust_id || row.id || '',
+                    nama: row.cust_nama || row.customer_nama || row.nama || row.name || '',
+                    hp: row.cust_no_hp || row.no_hp || row.hp || row.telp || row.phone || '',
+                    dobRaw:
+                      row.cust_tgl_lahir ||
+                      row.tgl_lahir ||
+                      row.tanggal_lahir ||
+                      row.birthday ||
+                      row.dob ||
+                      row.ttl ||
+                      ''
+                  });
+                }
+              }
+            } else {
+              const tblRows = parseGenericHtmlTable(ajaxText);
+              for (const r of tblRows) {
+                const idxNama = r.headers.findIndex((h) => /nama|pelanggan|customer/i.test(h));
+                const idxHp = r.headers.findIndex((h) => /hp|telp|telepon|whatsapp|wa|phone/i.test(h));
+                const idxDob = r.headers.findIndex((h) => /lahir|ultah|birthday|ttl/i.test(h));
+                const dobCell = idxDob !== -1 ? r.cells[idxDob] : r.cells.find((c) => parseDobDayMonth(c));
+                pushEntry({
+                  custId: '',
+                  nama: r.cells[idxNama !== -1 ? idxNama : 1] || '',
+                  hp: r.cells[idxHp !== -1 ? idxHp : 2] || '',
+                  dobRaw: dobCell || ''
+                });
+              }
+            }
+          } catch (_) {}
+          if (items.length > 0 && ajaxUrl.includes('length=2000') && !ajaxUrl.includes('bulan=')) break;
+        }
+        if (items.length > 0) return items;
+      }
+
+      // 2. Fallback: parse tabel HTML langsung di halaman Report Ulang Tahun
+      const directRows = parseGenericHtmlTable(html);
+      for (const r of directRows) {
+        const idxNama = r.headers.findIndex((h) => /nama|pelanggan|customer/i.test(h));
+        const idxHp = r.headers.findIndex((h) => /hp|telp|telepon|whatsapp|wa|phone/i.test(h));
+        const idxDob = r.headers.findIndex((h) => /lahir|ultah|birthday|ttl/i.test(h));
+        const dobCell = idxDob !== -1 ? r.cells[idxDob] : r.cells.find((c) => parseDobDayMonth(c));
+        pushEntry({
+          custId: '',
+          nama: r.cells[idxNama !== -1 ? idxNama : 1] || '',
+          hp: r.cells[idxHp !== -1 ? idxHp : 2] || '',
+          dobRaw: dobCell || ''
+        });
+      }
+      if (items.length > 0) return items;
+    } catch (_) {}
+  }
+
+  return items;
 }
 
 async function fetchKlutoMarketingList({ baseUrl, cookieHeader, pageUrl, fallbackUrls, kind, branchName }) {
@@ -1173,11 +1347,12 @@ export async function runKlutoSync(options = {}) {
     }
   }
 
-  // 5. Tarik Master Promo & Master Paket Layanan aktif per cabang (1x di akhir sync)
+  // 5. Tarik Master Promo, Paket Layanan & Report Ulang Tahun Pelanggan aktif per cabang (1x di akhir sync)
   const promosMap = new Map();
   const packagesMap = new Map();
+  const birthdaysMap = new Map();
   if (includeMarketing) {
-    log('Membaca Master Data Promo & Paket Layanan aktif dari Kluto Marketing...');
+    log('Membaca Master Data Promo, Paket Layanan & Report Ulang Tahun Pelanggan dari Kluto...');
     for (const branch of branchList) {
       try {
         await switchBranchSession(branch);
@@ -1208,17 +1383,32 @@ export async function runKlutoSync(options = {}) {
           branchName: branch.cleanName
         });
         for (const pk of branchPackages) packagesMap.set(pk.id, pk);
+
+        const branchBirthdays = await fetchKlutoBirthdays({
+          baseUrl,
+          cookieHeader,
+          pageUrl: marketingLinks.birthdayUrl,
+          fallbackUrls: [
+            `${baseUrl}/boss/index?page=report-ulang-tahun`,
+            `${baseUrl}/boss/index?page=report-birthday`,
+            `${baseUrl}/boss/index?page=report-pelanggan-ulang-tahun`,
+            `${baseUrl}/boss/index?page=ulang-tahun`
+          ],
+          branchName: branch.cleanName
+        });
+        for (const bd of branchBirthdays) birthdaysMap.set(bd.id, bd);
       } catch (mErr) {
-        log(`[${branch.cleanName}] Peringatan baca Promo/Paket: ${mErr.message}`);
+        log(`[${branch.cleanName}] Peringatan baca Promo/Paket/Ultah: ${mErr.message}`);
       }
     }
     log(
-      `Ditemukan ${promosMap.size} data Promo & ${packagesMap.size} data Paket Layanan dari Kluto Marketing.`
+      `Ditemukan ${promosMap.size} Promo, ${packagesMap.size} Paket Layanan, & ${birthdaysMap.size} Data Ulang Tahun Pelanggan.`
     );
   }
 
   const promos = Array.from(promosMap.values());
   const packages = Array.from(packagesMap.values());
+  const birthdays = Array.from(birthdaysMap.values());
 
   log(
     `=== SELESAI TOTAL (${targetDates.length} Hari): ${combinedImportKomisi.length} Komisi, ${combinedTransaksiProd.length} Produk, ${combinedFullTransactions.length} Transaksi Lengkap ===`
@@ -1236,6 +1426,7 @@ export async function runKlutoSync(options = {}) {
     fullTransactions: combinedFullTransactions,
     promos,
     packages,
+    birthdays,
     dayResults,
     logs
   };

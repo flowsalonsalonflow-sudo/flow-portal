@@ -19,6 +19,7 @@ import path from 'path';
 import zlib from 'zlib';
 import { exec } from 'child_process';
 import { fileURLToPath } from 'url';
+import { GoogleGenAI, Type } from '@google/genai';
 import { runKlutoSync } from './kluto-bot.mjs';
 import { createRadarManager } from './radar-engine.mjs';
 
@@ -60,6 +61,19 @@ fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 const radarManager = createRadarManager(DATA_DIR);
 const ownerCheckCache = new Map();
+
+function getGeminiClient() {
+  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build'
+      }
+    }
+  });
+}
 
 function hasOwnerRoleStr(jabatan) {
   if (!jabatan) return false;
@@ -2019,7 +2033,274 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, sent.status === 'sukses' ? 200 : 400, sent, req);
     }
 
+    if (pathname === '/api/radar/birthday' && req.method === 'POST') {
+      const rawBody = await readRequestBody(req);
+      let body = {};
+      try {
+        body = JSON.parse(rawBody || '{}');
+      } catch (_) {}
+      const saved = radarManager.saveCustomBirthday({
+        customerKey: body.customerKey,
+        nama: body.nama,
+        hp: body.hp,
+        day: body.day,
+        month: body.month,
+        cabang: body.cabang
+      });
+      return sendJson(res, saved.status === 'sukses' ? 200 : 400, saved, req);
+    }
+
+    if (pathname === '/api/radar/ai-insight' && req.method === 'POST') {
+      const rawBody = await readRequestBody(req);
+      let body = {};
+      try {
+        body = JSON.parse(rawBody || '{}');
+      } catch (_) {}
+
+      const start = String(body.start || '').trim();
+      const end = String(body.end || start).trim();
+      const branch = String(body.branch || 'Semua').trim();
+      const forceRefresh = body.forceRefresh === true;
+      const cacheKey = `${start || 'auto'}__${end || 'auto'}__${branch.toLowerCase()}`;
+
+      const cached = radarManager.getCachedAiInsight(cacheKey);
+      if (cached && !forceRefresh) {
+        const ageMs = Date.now() - new Date(cached.generatedAt).getTime();
+        if (ageMs < 6 * 60 * 60 * 1000) {
+          return sendJson(res, 200, { status: 'sukses', cached: true, insight: cached }, req);
+        }
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        return sendJson(
+          res,
+          503,
+          {
+            status: 'error',
+            missingKey: true,
+            message: 'GEMINI_API_KEY belum diisi di file .env VPS. Tambahkan GEMINI_API_KEY di .env lalu restart PM2.'
+          },
+          req
+        );
+      }
+
+      const summary = radarManager.computeSummary({ start, end, branch });
+      const payroll = body.payrollSnapshot && typeof body.payrollSnapshot === 'object' ? body.payrollSnapshot : null;
+
+      const compactMetrics = {
+        periode: `${summary.meta.startISO} s/d ${summary.meta.endISO}`,
+        cabang: summary.meta.branch,
+        omsetReal: summary.kpis.totalOmset,
+        omsetJasa: summary.kpis.omsetLayanan,
+        omsetProduk: summary.kpis.omsetProduk,
+        omsetPaket: summary.kpis.omsetPaket,
+        omsetNonTerapisFnB: summary.kpis.omsetNonTerapis,
+        totalTransaksi: summary.kpis.totalTransaksi,
+        avgBasket: summary.kpis.avgBasket,
+        potonganDiskon: summary.kpis.totalPotongan,
+        discountRatePct: summary.kpis.discountRate,
+        voidCount: summary.kpis.voidCount,
+        voidTotal: summary.kpis.voidTotal,
+        voidRatePct: summary.kpis.voidRate,
+        customerBaru: summary.kpis.customerBaruCount,
+        customerRepeat: summary.kpis.customerRepeatCount,
+        repeatRatePct: summary.kpis.repeatRate,
+        perCabang: (summary.branchBreakdown || []).slice(0, 5).map((b) => ({
+          cabang: b.cabang,
+          omset: b.omset,
+          trx: b.transaksi,
+          aov: b.avgBasket,
+          voidCount: b.voidCount
+        })),
+        topLayanan: (summary.menuPerformance?.layanan?.topByOmset || []).slice(0, 5).map((m) => ({
+          nama: m.nama,
+          qty: m.qty,
+          omset: m.omset
+        })),
+        bottomLayanan: (summary.menuPerformance?.layanan?.bottomItems || []).slice(0, 3).map((m) => ({
+          nama: m.nama,
+          qty: m.qty,
+          omset: m.omset
+        })),
+        topProduk: (summary.menuPerformance?.produk?.topByOmset || []).slice(0, 5).map((m) => ({
+          nama: m.nama,
+          qty: m.qty,
+          omset: m.omset
+        })),
+        promoZeroUsageCount: (summary.promoRadar?.zeroUsageActivePromos || []).length,
+        pelangganMulaiDingin: summary.customerRadar?.coolingCount || 0,
+        pelangganRisikoHilang: summary.customerRadar?.churnCount || 0,
+        siapFollowUpTreatment: summary.customerRadar?.treatmentFollowUpCount || 0,
+        ultahHariIni: summary.birthdayRadar?.todayCount || 0,
+        ultah7Hari: summary.birthdayRadar?.upcoming7dCount || 0,
+        gajiSnapshot: payroll
+          ? {
+              totalGajiProrata: Number(payroll.totalGaji || 0),
+              rasioGajiPct: Number(payroll.rasioGaji || 0),
+              stafBintang: Number(payroll.bintangCount || 0),
+              stafSolid: Number(payroll.solidCount || 0),
+              stafEvaluasi: Number(payroll.evaluasiCount || 0),
+              topStaff: Array.isArray(payroll.topStaff) ? payroll.topStaff.slice(0, 3) : []
+            }
+          : null
+      };
+
+      try {
+        const prompt = `Anda adalah Konsultan Bisnis Salon senior untuk Owner Flow Salon (3 cabang: Pagebangan, Cibeber, Serang).
+Analisis data performa periode ${compactMetrics.periode} (Cabang: ${compactMetrics.cabang}) berikut secara tajam, konkret, dan langsung dapat dieksekusi dalam Bahasa Indonesia:
+
+DATA BISNIS:
+${JSON.stringify(compactMetrics)}
+
+ATURAN:
+- Sebut angka rupiah/persen nyata dari data di atas (jangan mengarang angka).
+- Jika data periode kosong (omset 0), jelaskan singkat bahwa periode belum ditarik dari Kluto.
+- Fokus pada kesehatan omset, rasio gaji (target sehat salon <= 35%), kebocoran void/diskon, komposisi produk vs jasa, performa tim, serta peluang win-back/follow-up pelanggan.
+- Setiap poin maksimal 2 kalimat singkat dan padat.`;
+
+        const aiResp = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                headline: {
+                  type: Type.STRING,
+                  description: 'Ringkasan kondisi bisnis 1 kalimat singkat untuk Owner'
+                },
+                healthStatus: {
+                  type: Type.STRING,
+                  description: 'Salah satu dari: Sehat, Perlu Perhatian, Waspada'
+                },
+                whatIsHappening: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: '3 poin kondisi utama yang sedang terjadi di bisnis berdasarkan data'
+                },
+                risks: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: '2-3 poin risiko, kebocoran, atau area yang tertinggal'
+                },
+                actionPlan: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: '3 langkah aksi konkret prioritas yang harus dilakukan Owner minggu ini'
+                }
+              },
+              required: ['headline', 'healthStatus', 'whatIsHappening', 'risks', 'actionPlan']
+            }
+          }
+        });
+
+        let parsedInsight = null;
+        try {
+          parsedInsight = JSON.parse(aiResp.text || '{}');
+        } catch (_) {
+          parsedInsight = {
+            headline: 'Ringkasan AI siap dibaca.',
+            healthStatus: 'Perlu Perhatian',
+            whatIsHappening: [String(aiResp.text || 'Tidak ada ringkasan.')],
+            risks: [],
+            actionPlan: []
+          };
+        }
+
+        const finalInsight = {
+          headline: String(parsedInsight.headline || 'Analisis bisnis selesai.'),
+          healthStatus: String(parsedInsight.healthStatus || 'Perlu Perhatian'),
+          whatIsHappening: Array.isArray(parsedInsight.whatIsHappening) ? parsedInsight.whatIsHappening.slice(0, 4) : [],
+          risks: Array.isArray(parsedInsight.risks) ? parsedInsight.risks.slice(0, 4) : [],
+          actionPlan: Array.isArray(parsedInsight.actionPlan) ? parsedInsight.actionPlan.slice(0, 4) : [],
+          generatedAt: new Date().toISOString(),
+          periode: compactMetrics.periode,
+          branch: compactMetrics.cabang
+        };
+
+        radarManager.setCachedAiInsight(cacheKey, finalInsight);
+        return sendJson(res, 200, { status: 'sukses', cached: false, insight: finalInsight }, req);
+      } catch (aiErr) {
+        console.error('Radar AI insight error:', aiErr?.message || aiErr);
+        return sendJson(
+          res,
+          500,
+          {
+            status: 'error',
+            message: `Gagal menghasilkan analisis AI: ${String(aiErr?.message || 'Coba lagi sebentar').slice(0, 180)}`
+          },
+          req
+        );
+      }
+    }
+
     return sendJson(res, 404, { status: 'error', message: 'Endpoint Radar tidak ditemukan.' }, req);
+  }
+
+  // 2a-bis. Endpoint Server-Side Asisten AI SOP & Tips (/api/ai/ask)
+  if (pathname === '/api/ai/ask' && req.method === 'POST') {
+    const rawBody = await readRequestBody(req);
+    let body = {};
+    try {
+      body = JSON.parse(rawBody || '{}');
+    } catch (_) {}
+
+    const query = String(body.query || '').trim().slice(0, 2000);
+    const type = body.type === 'Tips' ? 'Tips' : 'SOP';
+    const rawCtx = Array.isArray(body.context) ? body.context.slice(0, 60) : [];
+
+    if (!query) {
+      return sendJson(res, 400, { status: 'error', message: 'Pertanyaan tidak boleh kosong.' }, req);
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      return sendJson(
+        res,
+        503,
+        {
+          status: 'error',
+          message: 'GEMINI_API_KEY belum diatur di file .env server VPS.'
+        },
+        req
+      );
+    }
+
+    const systemInstruction = `Anda adalah asisten virtual internal Flow Salon (${type}).
+
+SUMBER DATA UTAMA (CONTEXT):
+${JSON.stringify(rawCtx)}
+
+INSTRUKSI PENTING:
+1. Jawab pertanyaan HANYA berdasarkan informasi yang ada di "SUMBER DATA UTAMA" di atas.
+2. JANGAN mengarang jawaban atau mengambil informasi dari luar context yang diberikan.
+3. Jika informasi tidak ditemukan dalam context, katakan: "Maaf, informasi tersebut tidak tersedia dalam panduan divisi Anda saat ini."
+4. Gunakan Bahasa Indonesia yang profesional namun ramah.
+5. Gunakan format poin (•) untuk langkah-langkah.`;
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Pertanyaan User: "${query}"`,
+        config: {
+          systemInstruction
+        }
+      });
+      return sendJson(res, 200, { status: 'sukses', answer: response.text || 'Tidak ada respon dari AI.' }, req);
+    } catch (err) {
+      console.error('Server /api/ai/ask error:', err?.message || err);
+      return sendJson(
+        res,
+        500,
+        {
+          status: 'error',
+          message: `Gagal memproses pertanyaan AI: ${String(err?.message || 'Coba lagi nanti').slice(0, 160)}`
+        },
+        req
+      );
+    }
   }
 
   // 2b. Endpoint Auto-Update 1-Klik / GitHub Webhook (/api/auto-update)

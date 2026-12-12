@@ -20,7 +20,11 @@ import {
   ArrowDownRight,
   Layers,
   Sparkles,
-  Download
+  Download,
+  LayoutDashboard,
+  Gift,
+  CalendarClock,
+  Plus
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -35,12 +39,14 @@ import {
 } from 'recharts';
 import { User, isStatusInactive, normalizeTipeGaji } from '../types';
 import { api } from '../services/apiService';
+import { RadarOverallTab, RadarAiInsight } from '../components/RadarOverallTab';
 
 interface RadarProps {
   user: User;
 }
 
-type RadarTab = 'ringkasan' | 'omset_gaji' | 'menu_promo' | 'ranking_tim' | 'pelanggan';
+type RadarTab = 'overall' | 'ringkasan' | 'omset_gaji' | 'menu_promo' | 'ranking_tim' | 'pelanggan';
+type CustomerSegmentTab = 'birthday' | 'followup' | 'cooling' | 'churn' | 'vip' | 'onetime';
 type DatePreset = 'today' | '7d' | '30d' | 'this_month' | 'last_month' | '90d';
 
 const fmtRp = (val: number) => `Rp ${Math.round(Number(val) || 0).toLocaleString('id-ID')}`;
@@ -100,6 +106,8 @@ const fmtDateShort = (iso: string) => {
   return `${parseInt(p[2], 10)} ${months[mIdx] || p[1]}`;
 };
 
+const MONTH_NAMES_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
 const buildWaLink = (waPhone: string, nama: string, lastItem: string, branch: string, segment: string) => {
   const cleanPhone = String(waPhone || '').replace(/[^\d]/g, '');
   if (!cleanPhone) return '';
@@ -113,6 +121,69 @@ const buildWaLink = (waPhone: string, nama: string, lastItem: string, branch: st
     msg = `Halo Kak ${firstName}, lama tidak berjumpa di ${branchTxt}! Terakhir Kakak perawatan${itemTxt}. Yuk manjakan diri lagi minggu ini, kami punya promo menarik khusus buat Kakak. Mau dibantu reservasi?`;
   }
   return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
+};
+
+const buildBirthdayWaLink = (waPhone: string, nama: string, branch: string, isToday: boolean) => {
+  const cleanPhone = String(waPhone || '').replace(/[^\d]/g, '');
+  if (!cleanPhone) return '';
+  const firstName = String(nama || 'Kak').trim().split(' ')[0];
+  const branchTxt = branch && branch !== '-' && branch !== 'Semua' ? `Flow Salon ${branch}` : 'Flow Salon';
+  const msg = isToday
+    ? `Selamat Ulang Tahun Kak ${firstName}! Semoga panjang umur, sehat selalu, dan makin bersinar. Sebagai hadiah spesial dari ${branchTxt}, Kakak bisa klaim promo ulang tahun khusus minggu ini. Mau kami bantu reservasi jadwal perawatannya?`
+    : `Halo Kak ${firstName}! Sebentar lagi ulang tahun ya! ${branchTxt} sudah siapkan kejutan promo spesial ulang tahun buat Kakak. Yuk rayakan dengan memanjakan diri di salon, mau kami bantu booking jadwalnya?`;
+  return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
+};
+
+const buildTreatmentWaLink = (
+  waPhone: string,
+  nama: string,
+  treatment: string,
+  branch: string,
+  daysSince: number
+) => {
+  const cleanPhone = String(waPhone || '').replace(/[^\d]/g, '');
+  if (!cleanPhone) return '';
+  const firstName = String(nama || 'Kak').trim().split(' ')[0];
+  const branchTxt = branch && branch !== '-' ? `Flow Salon ${branch}` : 'Flow Salon';
+  const itemTxt = treatment && treatment !== '-' ? treatment : 'perawatan favorit Kakak';
+  const msg = `Halo Kak ${firstName}, sudah sekitar ${daysSince} hari sejak ${itemTxt} terakhir Kakak di ${branchTxt}. Sekarang waktu yang pas banget untuk perawatan rutin supaya hasilnya tetap cantik dan terawat. Mau kami bantu booking jadwal minggu ini?`;
+  return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
+};
+
+const buildAskBirthdayWaLink = (waPhone: string, nama: string, branch: string) => {
+  const cleanPhone = String(waPhone || '').replace(/[^\d]/g, '');
+  if (!cleanPhone) return '';
+  const firstName = String(nama || 'Kak').trim().split(' ')[0];
+  const branchTxt = branch && branch !== '-' ? `Flow Salon ${branch}` : 'Flow Salon';
+  const msg = `Halo Kak ${firstName}, terima kasih sudah menjadi pelanggan setia ${branchTxt}! Boleh info tanggal & bulan lahir Kakak (tanpa tahun tidak apa-apa)? Nanti saat ulang tahun, kami kirimkan voucher perawatan spesial khusus buat Kakak.`;
+  return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
+};
+
+const parseFlexibleDateISO = (raw: any): string => {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoM) return `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
+  // Format M/D/YYYY atau DD/MM/YYYY dari sheet Import Komisi / Transaksi Prod
+  const slashM = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (slashM) {
+    const p1 = Number(slashM[1]);
+    const p2 = Number(slashM[2]);
+    const y = slashM[3];
+    // Di kluto-bot formatToMMDDYYYY menghasilkan M/D/YYYY
+    const m = p1 > 12 ? p2 : p1;
+    const d = p1 > 12 ? p1 : p2;
+    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+  return '';
+};
+
+const countDaysInclusive = (startISO: string, endISO: string): number => {
+  if (!startISO || !endISO) return 1;
+  const a = new Date(`${startISO}T00:00:00Z`).getTime();
+  const b = new Date(`${endISO}T00:00:00Z`).getTime();
+  if (isNaN(a) || isNaN(b)) return 1;
+  return Math.max(1, Math.round(Math.abs(b - a) / (24 * 60 * 60 * 1000)) + 1);
 };
 
 const normalizeBranchClient = (raw: any): string => {
@@ -129,21 +200,34 @@ const normalizeBranchClient = (raw: any): string => {
 
 export const Radar: React.FC<RadarProps> = ({ user }) => {
   const initialRange = useMemo(() => getPresetRange('30d'), []);
-  const [activeTab, setActiveTab] = useState<RadarTab>('ringkasan');
+  const [activeTab, setActiveTab] = useState<RadarTab>('overall');
   const [datePreset, setDatePreset] = useState<DatePreset>('30d');
   const [startDate, setStartDate] = useState<string>(initialRange.start);
   const [endDate, setEndDate] = useState<string>(initialRange.end);
   const [branch, setBranch] = useState<string>('Semua');
 
+  // Trend chart override mode (auto resets when filter range changes)
+  const [trendModeOverride, setTrendModeOverride] = useState<'hourly' | 'daily' | 'weekly' | 'monthly' | null>(null);
+
   // Customer Radar thresholds
   const [coldDays, setColdDays] = useState<number>(45);
   const [churnDays] = useState<number>(90);
   const [minVisits, setMinVisits] = useState<number>(2);
-  const [customerSegment, setCustomerSegment] = useState<'vip' | 'cooling' | 'churn' | 'onetime'>('cooling');
+  const [customerSegment, setCustomerSegment] = useState<CustomerSegmentTab>('birthday');
   const [customerSearch, setCustomerSearch] = useState<string>('');
 
-  // Menu & Promo filters
-  const [menuCategory, setMenuCategory] = useState<'all' | 'layanan' | 'produk' | 'paket'>('all');
+  // Quick DD/MM birthday capture states
+  const [editingDobKey, setEditingDobKey] = useState<string | null>(null);
+  const [editDobDay, setEditDobDay] = useState<number>(1);
+  const [editDobMonth, setEditDobMonth] = useState<number>(1);
+  const [savingDob, setSavingDob] = useState<boolean>(false);
+  const [newBdNama, setNewBdNama] = useState<string>('');
+  const [newBdHp, setNewBdHp] = useState<string>('');
+  const [newBdDay, setNewBdDay] = useState<number>(1);
+  const [newBdMonth, setNewBdMonth] = useState<number>(1);
+  const [dobFeedback, setDobFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Menu & Promo sort (Layanan & Produk selalu dipisah tegas)
   const [menuSort, setMenuSort] = useState<'omset' | 'qty'>('omset');
 
   // Ranking Tim division filter
@@ -154,7 +238,12 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
   const [loadingRadar, setLoadingRadar] = useState<boolean>(true);
   const [radarError, setRadarError] = useState<string | null>(null);
 
-  // Payroll / Team data (from existing HR backend for Omset vs Gaji & Ranking Tim)
+  // AI Owner Insight states
+  const [aiInsight, setAiInsight] = useState<RadarAiInsight | null>(null);
+  const [aiLoading, setAiLoading] = useState<boolean>(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  // Payroll / Team data (from existing HR backend for Overall, Omset vs Gaji & Ranking Tim)
   const [salaryRows, setSalaryRows] = useState<any[]>([]);
   const [historyData, setHistoryData] = useState<any>(null);
   const [loadingPayroll, setLoadingPayroll] = useState<boolean>(false);
@@ -232,10 +321,13 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
 
   useEffect(() => {
     fetchRadarSummary();
+    setTrendModeOverride(null);
+    setAiInsight(null);
+    setAiError(null);
   }, [fetchRadarSummary]);
 
   useEffect(() => {
-    if (activeTab === 'omset_gaji' || activeTab === 'ranking_tim') {
+    if (activeTab === 'overall' || activeTab === 'omset_gaji' || activeTab === 'ranking_tim') {
       fetchPayrollTeamData();
     }
   }, [activeTab, fetchPayrollTeamData]);
@@ -361,27 +453,45 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
     setEndDate(r.end);
   };
 
-  // Compute Payroll & Team Ranking metrics from existing HR data
+  // Compute Payroll & Team Ranking metrics — Gaji & Komisi mengikuti filter tanggal aktif!
   const teamAnalytics = useMemo(() => {
+    const filterDaysCount = countDaysInclusive(startDate, endDate);
+    const [pYearStr, pMonthStr] = activePayrollMonth.split('-');
+    const pYear = Number(pYearStr) || new Date().getFullYear();
+    const pMonth = Number(pMonthStr) || new Date().getMonth() + 1;
+    const daysInPayrollMonth = new Date(pYear, pMonth, 0).getDate();
+    const monthFirstISO = `${activePayrollMonth}-01`;
+    const monthLastISO = `${activePayrollMonth}-${String(daysInPayrollMonth).padStart(2, '0')}`;
+    const isFullSingleMonth = startDate === monthFirstISO && endDate === monthLastISO;
+    const prorateFactor = isFullSingleMonth ? 1 : filterDaysCount / Math.max(1, daysInPayrollMonth);
+
     const absenList = Array.isArray(historyData?.absensi)
       ? historyData.absensi
       : Array.isArray(historyData?.data)
       ? historyData.data
       : [];
 
-    const absenByPerson = new Map<string, { hadir: number; telat: number }>();
+    const absenByPersonPeriod = new Map<string, { hadir: number; telat: number }>();
+    const absenByPersonMonth = new Map<string, { hadir: number; telat: number }>();
     for (const a of absenList) {
       const tgl = String(a.tanggal || a.Tanggal || a.waktu || '').slice(0, 10);
-      if (!tgl.startsWith(activePayrollMonth)) continue;
       const key = String(a.nama || a.Nama || a.email || '').toLowerCase().trim();
-      if (!key) continue;
-      const entry = absenByPerson.get(key) || { hadir: 0, telat: 0 };
-      entry.hadir += 1;
-      const statusStr = String(a.status || a.Status || a.keterangan || '').toLowerCase();
-      if (statusStr.includes('telat') || Number(a.menit_telat || 0) > 0) {
-        entry.telat += 1;
+      if (!key || !tgl) continue;
+      const isTelat =
+        String(a.status || a.Status || a.keterangan || '').toLowerCase().includes('telat') ||
+        Number(a.menit_telat || 0) > 0;
+      if (tgl.startsWith(activePayrollMonth)) {
+        const mEntry = absenByPersonMonth.get(key) || { hadir: 0, telat: 0 };
+        mEntry.hadir += 1;
+        if (isTelat) mEntry.telat += 1;
+        absenByPersonMonth.set(key, mEntry);
       }
-      absenByPerson.set(key, entry);
+      if (tgl >= startDate && tgl <= endDate) {
+        const pEntry = absenByPersonPeriod.get(key) || { hadir: 0, telat: 0 };
+        pEntry.hadir += 1;
+        if (isTelat) pEntry.telat += 1;
+        absenByPersonPeriod.set(key, pEntry);
+      }
     }
 
     const allActiveRows = (salaryRows || []).filter((row) => !isStatusInactive(row.status ?? row.Status));
@@ -397,33 +507,57 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
         const tpList = Array.isArray(row.transaksi_prod) ? row.transaksi_prod : [];
         const fallbackBranch = normalizeBranchClient(row.cabang || row.Cabang || '');
 
-        // Hitung omset per-hari & per-cabang (anti double-count produk, identik dengan HRHub Opsi 2)
+        // Cek apakah baris import_komisi/transaksi_prod masuk dalam rentang filter tanggal
+        const inDateFilter = (rawDate: any) => {
+          if (isFullSingleMonth) return true;
+          const iso = parseFlexibleDateISO(rawDate);
+          if (!iso) return false;
+          return iso >= startDate && iso <= endDate;
+        };
+
         const dayBranchGroups: Record<
           string,
-          { cabang: string; omset: number; prod: number; jmlLayanan: number; jmlProduk: number }
+          { cabang: string; omset: number; prod: number; jmlLayanan: number; jmlProduk: number; komisi: number }
         > = {};
-        const getDateKey = (raw: any) => String(raw || '').slice(0, 10) || 'all';
+
+        let fullMonthKomisiFromRows = 0;
+        let filteredKomisiFromRows = 0;
+        let hasDatedRows = false;
 
         for (const ik of ikList) {
+          const iso = parseFlexibleDateISO(ik.tanggalISO || ik.tanggal);
+          if (iso) hasDatedRows = true;
+          const komVal = Number(ik.komisi || 0);
+          fullMonthKomisiFromRows += komVal;
+          if (!inDateFilter(ik.tanggalISO || ik.tanggal)) continue;
+          filteredKomisiFromRows += komVal;
           const cab = normalizeBranchClient(ik.cabang || ik.Cabang || fallbackBranch);
-          const dk = `${getDateKey(ik.tanggalISO || ik.tanggal)}__${cab}`;
+          const dk = `${iso || 'all'}__${cab}`;
           if (!dayBranchGroups[dk]) {
-            dayBranchGroups[dk] = { cabang: cab, omset: 0, prod: 0, jmlLayanan: 0, jmlProduk: 0 };
+            dayBranchGroups[dk] = { cabang: cab, omset: 0, prod: 0, jmlLayanan: 0, jmlProduk: 0, komisi: 0 };
           }
           dayBranchGroups[dk].omset += Number(ik.omset || ik.omzet_netto || 0);
           dayBranchGroups[dk].jmlLayanan += Number(ik.jml_layanan || ik.jml_transaksi || 0);
+          dayBranchGroups[dk].komisi += komVal;
         }
 
         for (const tp of tpList) {
+          const iso = parseFlexibleDateISO(tp.tanggalISO || tp.tanggal);
+          if (iso) hasDatedRows = true;
+          const komVal = Number(tp.komisi || 0);
+          fullMonthKomisiFromRows += komVal;
+          if (!inDateFilter(tp.tanggalISO || tp.tanggal)) continue;
+          filteredKomisiFromRows += komVal;
           const cab = normalizeBranchClient(tp.cabang || tp.Cabang || fallbackBranch);
-          const dk = `${getDateKey(tp.tanggalISO || tp.tanggal)}__${cab}`;
+          const dk = `${iso || 'all'}__${cab}`;
           if (!dayBranchGroups[dk]) {
-            dayBranchGroups[dk] = { cabang: cab, omset: 0, prod: 0, jmlLayanan: 0, jmlProduk: 0 };
+            dayBranchGroups[dk] = { cabang: cab, omset: 0, prod: 0, jmlLayanan: 0, jmlProduk: 0, komisi: 0 };
           }
           const qty = Number(tp.jumlah || 1);
           const prodVal = Number(tp.total_harga || 0) || Number(tp.harga_item || tp.harga || 0) * qty;
           dayBranchGroups[dk].prod += prodVal;
           dayBranchGroups[dk].jmlProduk += qty;
+          dayBranchGroups[dk].komisi += komVal;
         }
 
         const perBranchStats: Record<
@@ -444,15 +578,20 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
         }
 
         if (Object.keys(perBranchStats).length === 0) {
-          const lay = Number(row.total_omset_layanan || 0);
-          const prod = Number(row.total_omset_produk || 0);
-          perBranchStats[fallbackBranch] = {
-            layanan: lay,
-            produk: prod,
-            total: lay + prod,
-            jmlLayanan: 0,
-            jmlProduk: 0
-          };
+          if (isFullSingleMonth || !hasDatedRows) {
+            const scale = isFullSingleMonth ? 1 : prorateFactor;
+            const lay = Math.round(Number(row.total_omset_layanan || 0) * scale);
+            const prod = Math.round(Number(row.total_omset_produk || 0) * scale);
+            perBranchStats[fallbackBranch] = {
+              layanan: lay,
+              produk: prod,
+              total: lay + prod,
+              jmlLayanan: 0,
+              jmlProduk: 0
+            };
+          } else {
+            perBranchStats[fallbackBranch] = { layanan: 0, produk: 0, total: 0, jmlLayanan: 0, jmlProduk: 0 };
+          }
         }
 
         const totalAllLayanan = Object.values(perBranchStats).reduce((s, x) => s + x.layanan, 0);
@@ -461,11 +600,38 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
         const totalAllJmlLayanan = Object.values(perBranchStats).reduce((s, x) => s + x.jmlLayanan, 0);
         const totalAllJmlProduk = Object.values(perBranchStats).reduce((s, x) => s + x.jmlProduk, 0);
 
-        const fullGajiAktual =
+        const fullGajiAktualMonth =
           Number(row.gaji_aktual) ||
           Number(row.total_gaji) ||
           Number(row.sisa_gaji || 0) + Number(row.total_kasbon || 0) + Number(row.total_potongan_manual || 0) ||
           Number(row.gaji_pokok || 0);
+
+        // Hitung Gaji sesuai rentang filter (Full Month = 100% aktual, Partial/Multi = Prorata Gaji Pokok + Komisi Aktual Filter)
+        const absPeriod = absenByPersonPeriod.get(nama.toLowerCase());
+        const absMonth = absenByPersonMonth.get(nama.toLowerCase()) || {
+          hadir: Number(row.hadir || row.hari_masuk_manual || 0),
+          telat: Number(row.telat || 0)
+        };
+
+        let fullGajiForPeriod = fullGajiAktualMonth;
+        if (!isFullSingleMonth) {
+          const totalKomisiMonth = Number(row.total_komisi || fullMonthKomisiFromRows || 0);
+          const baseSalaryMonth = Math.max(0, fullGajiAktualMonth - totalKomisiMonth);
+          const komisiForPeriod = hasDatedRows
+            ? filteredKomisiFromRows
+            : Math.round(totalKomisiMonth * prorateFactor);
+
+          if (tipeGaji === 'Harian') {
+            const dailyRate = (Number(row.gaji_pokok) || 0) + (Number(row.uang_makan) || 0);
+            if (absPeriod && absPeriod.hadir > 0 && dailyRate > 0) {
+              fullGajiForPeriod = Math.round(absPeriod.hadir * dailyRate + komisiForPeriod);
+            } else {
+              fullGajiForPeriod = Math.round(fullGajiAktualMonth * prorateFactor);
+            }
+          } else {
+            fullGajiForPeriod = Math.round(baseSalaryMonth * prorateFactor + komisiForPeriod);
+          }
+        }
 
         // Dominant branch
         let empBranch = fallbackBranch;
@@ -474,15 +640,15 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
           empBranch = rankedBranches[0][0];
         }
 
-        // Akumulasi summary per cabang sesuai cabang asli transaksi (tanpa bocor lintas cabang)
+        // Akumulasi summary per cabang sesuai cabang asli transaksi
         for (const [cabName, st] of Object.entries(perBranchStats)) {
           if (branch !== 'Semua' && cabName.toLowerCase() !== branch.toLowerCase()) continue;
           const cur = branchSummaryMap.get(cabName) || { cabang: cabName, omset: 0, gaji: 0, staff: 0 };
           cur.omset += st.total;
           if (totalAllOmset > 0) {
-            cur.gaji += Math.round(fullGajiAktual * (st.total / totalAllOmset));
+            cur.gaji += Math.round(fullGajiForPeriod * (st.total / totalAllOmset));
           } else if (cabName === empBranch) {
-            cur.gaji += fullGajiAktual;
+            cur.gaji += fullGajiForPeriod;
           }
           if (cabName === empBranch) {
             cur.staff += 1;
@@ -496,7 +662,7 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
         let totalOmset = totalAllOmset;
         let jmlLayanan = totalAllJmlLayanan;
         let jmlProduk = totalAllJmlProduk;
-        let gajiAktual = fullGajiAktual;
+        let gajiAktual = fullGajiForPeriod;
         let displayBranch = empBranch;
 
         if (branch !== 'Semua') {
@@ -515,9 +681,9 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
             jmlProduk = st.jmlProduk;
             gajiAktual =
               totalAllOmset > 0
-                ? Math.round(fullGajiAktual * (st.total / totalAllOmset))
+                ? Math.round(fullGajiForPeriod * (st.total / totalAllOmset))
                 : isHomeBranch
-                ? fullGajiAktual
+                ? fullGajiForPeriod
                 : 0;
             displayBranch = cabName;
           } else {
@@ -526,23 +692,21 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
             totalOmset = 0;
             jmlLayanan = 0;
             jmlProduk = 0;
-            gajiAktual = totalAllOmset === 0 ? fullGajiAktual : 0;
+            gajiAktual = totalAllOmset === 0 ? fullGajiForPeriod : 0;
             displayBranch = empBranch;
           }
         }
 
         const activeKlutoDates = new Set<string>();
         for (const ik of ikList) {
+          if (!inDateFilter(ik.tanggalISO || ik.tanggal)) continue;
           const cab = normalizeBranchClient(ik.cabang || ik.Cabang || fallbackBranch);
           if (branch !== 'Semua' && cab.toLowerCase() !== branch.toLowerCase()) continue;
-          const dk = getDateKey(ik.tanggalISO || ik.tanggal);
-          if (dk && dk !== 'all') activeKlutoDates.add(dk);
+          const iso = parseFlexibleDateISO(ik.tanggalISO || ik.tanggal);
+          if (iso) activeKlutoDates.add(iso);
         }
 
-        const absInfo = absenByPerson.get(nama.toLowerCase()) || {
-          hadir: Number(row.hadir || row.hari_masuk_manual || 0),
-          telat: Number(row.telat || 0)
-        };
+        const absInfo = !isFullSingleMonth && absPeriod ? absPeriod : absMonth;
         const effectiveDays = Math.max(absInfo.hadir, activeKlutoDates.size, 1);
 
         const divLow = jabatan.toLowerCase();
@@ -632,7 +796,7 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
     const totalGajiAll = activeEmployees.reduce((s, e) => s + e.gajiAktual, 0);
     const rasioAll = totalOmsetAll > 0 ? (totalGajiAll / totalOmsetAll) * 100 : 0;
 
-    // Patokan P90 (rata-rata Top 2–3 di divisi) agar 1 superstar outlier tidak menjatuhkan skor staf bagus lainnya
+    // Patokan P90 (rata-rata Top 2–3 di divisi)
     const getTopBenchmark = (values: number[]) => {
       const pos = values.filter((v) => v > 0).sort((a, b) => b - a);
       if (pos.length === 0) return 1;
@@ -661,6 +825,7 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
     const benchMargin = getTopBenchmark(divFiltered.map((e) => Math.max(0, e.margin)));
     const benchDaily = getTopBenchmark(divFiltered.map((e) => e.omsetPerHari));
     const benchProduk = getTopBenchmark(divFiltered.map((e) => e.omsetProduk));
+    const targetPresenceDays = Math.max(1, Math.round(22 * Math.min(1, prorateFactor)));
 
     const ranked = divFiltered
       .map((e) => {
@@ -671,8 +836,7 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
           ? (e.retentionKnownTrx > 0 ? Math.min(1, e.repeatRate / 70) : 0.5) * wRetention
           : 0;
         const sProduk = e.omsetProduk > 0 ? Math.min(1, e.omsetProduk / benchProduk) * wProduk : 0;
-        // 22 hari aktif/bulan = kehadiran penuh (tidak menghukum staf yang mengambil jatah libur resmi 4–8 hr/bln)
-        const presenceFactor = Math.min(1, e.effectiveDays / 22);
+        const presenceFactor = Math.min(1, e.effectiveDays / targetPresenceDays);
         const punctualityFactor = Math.max(0.3, 1 - e.telat * 0.08);
         const sDisiplin = presenceFactor * punctualityFactor * wDisiplin;
 
@@ -697,12 +861,18 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
 
     const supportRanked = supportEmployees
       .map((e) => {
-        const presenceFactor = Math.min(1, e.effectiveDays / 22);
+        const presenceFactor = Math.min(1, e.effectiveDays / targetPresenceDays);
         const punctualityFactor = Math.max(0.3, 1 - e.telat * 0.08);
         const disiplinScore = Math.round(presenceFactor * punctualityFactor * 100);
         return { ...e, disiplinScore };
       })
       .sort((a, b) => b.disiplinScore - a.disiplinScore || b.effectiveDays - a.effectiveDays);
+
+    const payrollModeLabel = isFullSingleMonth
+      ? `Gaji Aktual 1 Bulan Penuh (${activePayrollMonth})`
+      : filterDaysCount <= daysInPayrollMonth
+      ? `Estimasi Gaji Prorata (${filterDaysCount}/${daysInPayrollMonth} hari · Komisi sesuai filter)`
+      : `Estimasi Gaji Prorata (${filterDaysCount} hari berbasis master gaji ${activePayrollMonth})`;
 
     return {
       employees: activeEmployees,
@@ -714,12 +884,18 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
       ranked,
       supportRanked,
       hasRetentionData,
+      isFullSingleMonth,
+      filterDaysCount,
+      daysInPayrollMonth,
+      payrollModeLabel,
       weights: { wOmset, wMargin, wDaily, wRetention, wProduk, wDisiplin }
     };
   }, [
     salaryRows,
     historyData,
     activePayrollMonth,
+    startDate,
+    endDate,
     branch,
     divisionFilter,
     radarData?.branchBreakdown,
@@ -765,33 +941,192 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
     effectivePayrollOmset > 0 ? (teamAnalytics.totalGajiAll / effectivePayrollOmset) * 100 : 0;
   const effectivePayrollMargin = effectivePayrollOmset - teamAnalytics.totalGajiAll;
 
-  const activeMenuGroup = radarData?.menuPerformance?.[menuCategory] || {
+  const layananGroup = radarData?.menuPerformance?.layanan || {
     totalItems: 0,
     topByOmset: [],
     topByQty: [],
     bottomItems: []
   };
-  const topMenus = menuSort === 'omset' ? activeMenuGroup.topByOmset : activeMenuGroup.topByQty;
-  const bottomMenus = activeMenuGroup.bottomItems || [];
+  const produkGroup = radarData?.menuPerformance?.produk || {
+    totalItems: 0,
+    topByOmset: [],
+    topByQty: [],
+    bottomItems: []
+  };
+  const paketGroup = radarData?.menuPerformance?.paket || {
+    totalItems: 0,
+    topByOmset: [],
+    topByQty: [],
+    bottomItems: []
+  };
+
+  // Adaptive Trend Chart config mengikuti filter tanggal aktif!
+  const filterDaysSpan = useMemo(() => countDaysInclusive(startDate, endDate), [startDate, endDate]);
+  const defaultTrendMode: 'hourly' | 'daily' | 'weekly' | 'monthly' =
+    filterDaysSpan <= 1 ? 'hourly' : filterDaysSpan <= 10 ? 'daily' : filterDaysSpan <= 45 ? 'weekly' : 'monthly';
+  const activeTrendMode = trendModeOverride || defaultTrendMode;
+
+  const trendConfig = useMemo(() => {
+    const canToggleDailyWeekly = filterDaysSpan > 10 && filterDaysSpan <= 45;
+    const canToggleWeeklyMonthly = filterDaysSpan > 45;
+
+    if (activeTrendMode === 'hourly') {
+      return {
+        title: 'Tren Omset Per Jam (09:00 – 21:00)',
+        subtitle: 'Distribusi jam ramai transaksi untuk tanggal terpilih',
+        data: radarData?.hourlyTrend || [],
+        xKey: 'label',
+        canToggleDailyWeekly: false,
+        canToggleWeeklyMonthly: false,
+        mode: 'hourly' as const,
+        onChangeMode: setTrendModeOverride
+      };
+    }
+    if (activeTrendMode === 'monthly') {
+      return {
+        title: 'Tren Omset Bulanan',
+        subtitle: 'Akumulasi omset per bulan pada periode terpilih',
+        data: radarData?.monthlyTrend || [],
+        xKey: 'label',
+        canToggleDailyWeekly: false,
+        canToggleWeeklyMonthly,
+        mode: 'monthly' as const,
+        onChangeMode: setTrendModeOverride
+      };
+    }
+    if (activeTrendMode === 'weekly') {
+      return {
+        title: 'Tren Omset Mingguan',
+        subtitle: 'Akumulasi omset per minggu (Senin–Minggu) agar pola lebih terbaca',
+        data: radarData?.weeklyTrend || [],
+        xKey: 'label',
+        canToggleDailyWeekly,
+        canToggleWeeklyMonthly,
+        mode: 'weekly' as const,
+        onChangeMode: setTrendModeOverride
+      };
+    }
+    return {
+      title: 'Tren Omset Harian',
+      subtitle: 'Perbandingan harian Jasa, Produk, dan Paket',
+      data: radarData?.dailyTrend || [],
+      xKey: 'date',
+      canToggleDailyWeekly,
+      canToggleWeeklyMonthly: false,
+      mode: 'daily' as const,
+      onChangeMode: setTrendModeOverride
+    };
+  }, [activeTrendMode, filterDaysSpan, radarData]);
+
+  // Handler Analisis AI Owner (server-side Gemini)
+  const handleFetchAiInsight = useCallback(
+    async (forceRefresh = false) => {
+      if (!user?.email) return;
+      setAiLoading(true);
+      setAiError(null);
+      try {
+        const bintangCount = teamAnalytics.ranked.filter((e: any) => e.tier === 'Bintang').length;
+        const solidCount = teamAnalytics.ranked.filter((e: any) => e.tier === 'Solid').length;
+        const evaluasiCount = teamAnalytics.ranked.filter((e: any) => e.tier === 'Evaluasi').length;
+        const res = await api.getRadarAiInsight(user.email, {
+          start: startDate,
+          end: endDate,
+          branch,
+          forceRefresh,
+          payrollSnapshot: {
+            totalGaji: teamAnalytics.totalGajiAll,
+            rasioGaji: Number(effectivePayrollRasio.toFixed(1)),
+            bintangCount,
+            solidCount,
+            evaluasiCount,
+            topStaff: teamAnalytics.ranked.slice(0, 3).map((s: any) => ({
+              nama: s.nama,
+              score: s.score,
+              omset: s.totalOmset
+            }))
+          }
+        });
+        if (res?.status === 'sukses' && res.insight) {
+          setAiInsight(res.insight);
+        } else {
+          setAiError(res?.message || 'Gagal memuat analisis AI.');
+        }
+      } catch (e: any) {
+        setAiError(e?.message || 'Gagal menghubungi server AI.');
+      } finally {
+        setAiLoading(false);
+      }
+    },
+    [user?.email, startDate, endDate, branch, teamAnalytics, effectivePayrollRasio]
+  );
+
+  // Handler Simpan Ulang Tahun Pelanggan (Tgl & Bulan saja)
+  const handleSaveBirthday = async (payload: {
+    customerKey?: string;
+    nama: string;
+    hp?: string;
+    day: number;
+    month: number;
+    cabang?: string;
+  }) => {
+    if (!user?.email) return;
+    setSavingDob(true);
+    setDobFeedback(null);
+    try {
+      const res = await api.saveRadarBirthday(user.email, payload);
+      if (res?.status === 'sukses') {
+        setDobFeedback({
+          type: 'ok',
+          text: `Ulang tahun ${payload.nama} (${payload.day} ${MONTH_NAMES_ID[payload.month - 1]}) berhasil disimpan.`
+        });
+        setEditingDobKey(null);
+        setNewBdNama('');
+        setNewBdHp('');
+        fetchRadarSummary();
+      } else {
+        setDobFeedback({ type: 'err', text: res?.message || 'Gagal menyimpan tanggal lahir.' });
+      }
+    } catch (e: any) {
+      setDobFeedback({ type: 'err', text: e?.message || 'Gagal menyimpan tanggal lahir.' });
+    } finally {
+      setSavingDob(false);
+    }
+  };
 
   const filteredCustomers = useMemo(() => {
     const cr = radarData?.customerRadar;
+    const br = radarData?.birthdayRadar;
+    const q = customerSearch.trim().toLowerCase();
+
+    if (customerSegment === 'birthday') {
+      const list = br?.upcoming30d || [];
+      if (!q) return list;
+      return list.filter(
+        (b: any) =>
+          String(b.nama || '').toLowerCase().includes(q) ||
+          String(b.hp || '').toLowerCase().includes(q) ||
+          String(b.favoriteBranch || '').toLowerCase().includes(q)
+      );
+    }
+
     if (!cr) return [];
     const list =
-      customerSegment === 'vip'
+      customerSegment === 'followup'
+        ? cr.treatmentFollowUp || []
+        : customerSegment === 'vip'
         ? cr.vipLoyal || []
         : customerSegment === 'cooling'
         ? cr.coolingDown || []
         : customerSegment === 'churn'
         ? cr.atRiskChurn || []
         : cr.oneTimeGone || [];
-    const q = customerSearch.trim().toLowerCase();
+
     if (!q) return list;
     return list.filter(
       (c: any) =>
         String(c.nama || '').toLowerCase().includes(q) ||
         String(c.hp || '').toLowerCase().includes(q) ||
-        String(c.favoriteItem || '').toLowerCase().includes(q)
+        String(c.lastTreatment || c.favoriteItem || '').toLowerCase().includes(q)
     );
   }, [radarData, customerSegment, customerSearch]);
 
@@ -924,9 +1259,10 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
         </div>
       </section>
 
-      {/* 5 TABS */}
+      {/* 6 TABS */}
       <nav className="flex p-1 bg-[#041b16]/85 border border-white/10 rounded-2xl overflow-x-auto no-scrollbar gap-1">
         {[
+          { id: 'overall', label: 'Overall', icon: LayoutDashboard },
           { id: 'ringkasan', label: 'Ringkasan & Void', icon: TrendingUp },
           { id: 'omset_gaji', label: 'Omset vs Gaji', icon: Layers },
           { id: 'menu_promo', label: 'Menu & Promo', icon: Tag },
@@ -935,12 +1271,13 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
         ].map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
+          const bdToday = Number(radarData?.birthdayRadar?.todayCount || 0);
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id as RadarTab)}
-              className={`flex-1 min-w-[115px] py-2.5 px-3 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+              className={`flex-1 min-w-[108px] py-2.5 px-3 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                 active
                   ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
                   : 'text-white/55 hover:text-white/85 border border-transparent'
@@ -948,6 +1285,9 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
               {tab.label}
+              {tab.id === 'pelanggan' && bdToday > 0 && (
+                <span className="text-[10px] font-mono text-amber-300 font-semibold">({bdToday})</span>
+              )}
             </button>
           );
         })}
@@ -1020,7 +1360,34 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
           </div>
         )}
 
-      {/* ==================== TAB 1: RINGKASAN & VOID ==================== */}
+      {/* ==================== TAB 1: OVERALL (VISUAL EXECUTIVE COCKPIT) ==================== */}
+      {activeTab === 'overall' && (
+        <RadarOverallTab
+          radarData={radarData}
+          kpis={kpis}
+          teamAnalytics={teamAnalytics}
+          effectivePayrollOmset={effectivePayrollOmset}
+          effectivePayrollRasio={effectivePayrollRasio}
+          effectivePayrollGaji={teamAnalytics.totalGajiAll}
+          payrollModeLabel={teamAnalytics.payrollModeLabel}
+          trendConfig={trendConfig}
+          aiInsight={aiInsight}
+          aiLoading={aiLoading}
+          aiError={aiError}
+          onRefreshAi={handleFetchAiInsight}
+          onNavigateTab={(tab, seg) => {
+            setActiveTab(tab);
+            if (seg) setCustomerSegment(seg);
+          }}
+          fmtRp={fmtRp}
+          fmtShortRp={fmtShortRp}
+          fmtDateShort={fmtDateShort}
+          buildBirthdayWaLink={buildBirthdayWaLink}
+          buildTreatmentWaLink={buildTreatmentWaLink}
+        />
+      )}
+
+      {/* ==================== TAB 2: RINGKASAN & VOID ==================== */}
       {activeTab === 'ringkasan' && (
         <div className="space-y-5">
           {/* 4 KPI Strip */}
@@ -1145,18 +1512,74 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
 
           {/* Charts Row */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            {/* Daily Omset Trend */}
+            {/* Adaptive Omset Trend */}
             <div className="lg:col-span-2 bg-[#041b16]/85 border border-white/10 rounded-2xl p-5 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-white">Tren Omset Harian</h3>
-                  <p className="text-[11px] text-white/50">Perbandingan harian Jasa, Produk, dan Paket</p>
+                  <h3 className="text-sm font-semibold text-white">{trendConfig.title}</h3>
+                  <p className="text-[11px] text-white/50">{trendConfig.subtitle}</p>
                 </div>
+                {(trendConfig.canToggleDailyWeekly || trendConfig.canToggleWeeklyMonthly) && (
+                  <div className="flex items-center gap-1 bg-black/30 border border-white/10 rounded-lg p-0.5 text-[11px]">
+                    {trendConfig.canToggleDailyWeekly && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => trendConfig.onChangeMode('daily')}
+                          className={`px-2.5 py-1 rounded-md whitespace-nowrap transition-colors ${
+                            trendConfig.mode === 'daily'
+                              ? 'bg-emerald-500/25 text-emerald-300 font-medium'
+                              : 'text-white/55 hover:text-white'
+                          }`}
+                        >
+                          Harian
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => trendConfig.onChangeMode('weekly')}
+                          className={`px-2.5 py-1 rounded-md whitespace-nowrap transition-colors ${
+                            trendConfig.mode === 'weekly'
+                              ? 'bg-emerald-500/25 text-emerald-300 font-medium'
+                              : 'text-white/55 hover:text-white'
+                          }`}
+                        >
+                          Mingguan
+                        </button>
+                      </>
+                    )}
+                    {trendConfig.canToggleWeeklyMonthly && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => trendConfig.onChangeMode('weekly')}
+                          className={`px-2.5 py-1 rounded-md whitespace-nowrap transition-colors ${
+                            trendConfig.mode === 'weekly'
+                              ? 'bg-emerald-500/25 text-emerald-300 font-medium'
+                              : 'text-white/55 hover:text-white'
+                          }`}
+                        >
+                          Mingguan
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => trendConfig.onChangeMode('monthly')}
+                          className={`px-2.5 py-1 rounded-md whitespace-nowrap transition-colors ${
+                            trendConfig.mode === 'monthly'
+                              ? 'bg-emerald-500/25 text-emerald-300 font-medium'
+                              : 'text-white/55 hover:text-white'
+                          }`}
+                        >
+                          Bulanan
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="h-64 w-full">
-                {(radarData?.dailyTrend || []).length > 0 ? (
+                {trendConfig.data.length > 0 ? (
                   <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={radarData.dailyTrend} margin={{ top: 8, right: 8, left: -10, bottom: 0 }}>
+                    <AreaChart data={trendConfig.data} margin={{ top: 8, right: 8, left: -10, bottom: 0 }}>
                       <defs>
                         <linearGradient id="radarOmsetGrad" x1="0" y1="0" x2="0" y2="1">
                           <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
@@ -1165,8 +1588,8 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
                       </defs>
                       <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
                       <XAxis
-                        dataKey="date"
-                        tickFormatter={fmtDateShort}
+                        dataKey={trendConfig.xKey}
+                        tickFormatter={(v) => (trendConfig.mode === 'daily' ? fmtDateShort(String(v)) : String(v))}
                         tick={{ fill: 'rgba(255,255,255,0.5)', fontSize: 10 }}
                         axisLine={false}
                         tickLine={false}
@@ -1184,7 +1607,13 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
                           borderRadius: '12px',
                           fontSize: '12px'
                         }}
-                        labelFormatter={(v) => `Tanggal ${fmtDateShort(String(v))}`}
+                        labelFormatter={(v) =>
+                          trendConfig.mode === 'hourly'
+                            ? `Jam ${v}`
+                            : trendConfig.mode === 'daily'
+                            ? `Tanggal ${fmtDateShort(String(v))}`
+                            : String(v)
+                        }
                         formatter={(val: any, name: any) => [
                           fmtRp(Number(val)),
                           name === 'omset' ? 'Total Omset' : name === 'layanan' ? 'Jasa' : name === 'produk' ? 'Produk' : 'Paket'
@@ -1316,9 +1745,10 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
       {/* ==================== TAB 2: OMSET VS GAJI ==================== */}
       {activeTab === 'omset_gaji' && (
         <div className="space-y-5">
-          <div className="flex items-center justify-between text-xs text-white/60 px-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/60 px-1">
             <span>
-              Periode Gaji Aktif: <b className="text-white font-mono">{activePayrollMonth}</b> (mengikuti bulan tanggal akhir filter)
+              Mode Perhitungan:{' '}
+              <b className="text-emerald-300 font-medium">{teamAnalytics.payrollModeLabel}</b>
             </span>
             {loadingPayroll && <span className="text-emerald-300">Memuat data gaji...</span>}
           </div>
@@ -1341,11 +1771,17 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
               </p>
             </div>
             <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-4 space-y-1.5">
-              <span className="text-[11px] uppercase tracking-wider text-white/50">Total Beban Gaji</span>
+              <span className="text-[11px] uppercase tracking-wider text-white/50">
+                {teamAnalytics.isFullSingleMonth ? 'Total Beban Gaji' : 'Beban Gaji (Prorata)'}
+              </span>
               <p className="text-xl font-semibold text-white font-mono tabular-nums">
                 {fmtRp(teamAnalytics.totalGajiAll)}
               </p>
-              <p className="text-[11px] text-white/50">Termasuk staf Reguler, Flat & Harian</p>
+              <p className="text-[11px] text-white/50">
+                {teamAnalytics.isFullSingleMonth
+                  ? 'Gaji penuh Reguler, Flat & Harian'
+                  : `Prorata ${teamAnalytics.filterDaysCount} hr + komisi periode`}
+              </p>
             </div>
             <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-4 space-y-1.5">
               <span className="text-[11px] uppercase tracking-wider text-white/50">Rasio Gaji / Omset</span>
@@ -1486,45 +1922,34 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
       {/* ==================== TAB 3: MENU & PROMO ==================== */}
       {activeTab === 'menu_promo' && (
         <div className="space-y-5">
-          {/* Category & Sort Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#041b16]/85 border border-white/10 rounded-2xl p-3.5">
-            <div className="flex items-center gap-1.5">
-              {[
-                { id: 'all', label: 'Semua' },
-                { id: 'layanan', label: 'Layanan' },
-                { id: 'produk', label: 'Produk' },
-                { id: 'paket', label: 'Paket' }
-              ].map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setMenuCategory(c.id as any)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                    menuCategory === c.id
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
-                      : 'text-white/55 hover:text-white'
-                  }`}
-                >
-                  {c.label}
-                </button>
-              ))}
+          {/* Sort Header — Layanan dan Produk dipisah tegas agar evaluasi tidak tercampur */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#041b16]/85 border border-white/10 rounded-2xl p-4">
+            <div>
+              <h3 className="text-sm font-semibold text-white">Analisa Layanan vs Produk (Terpisah)</h3>
+              <p className="text-[11px] text-white/50">
+                Layanan ({layananGroup.totalItems} item) & Produk ({produkGroup.totalItems} item) dipisahkan agar barang paling laku dan kurang laku langsung terbaca
+              </p>
             </div>
             <div className="flex items-center gap-1.5 text-xs">
-              <span className="text-white/45 text-[11px]">Urutkan:</span>
+              <span className="text-white/45 text-[11px]">Urutkan Top:</span>
               <button
                 type="button"
                 onClick={() => setMenuSort('omset')}
-                className={`px-2.5 py-1 rounded-lg text-xs ${
-                  menuSort === 'omset' ? 'bg-white/15 text-white' : 'text-white/50 hover:text-white'
+                className={`px-2.5 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors ${
+                  menuSort === 'omset'
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
+                    : 'text-white/55 hover:text-white'
                 }`}
               >
-                Omset
+                Omset (Rp)
               </button>
               <button
                 type="button"
                 onClick={() => setMenuSort('qty')}
-                className={`px-2.5 py-1 rounded-lg text-xs ${
-                  menuSort === 'qty' ? 'bg-white/15 text-white' : 'text-white/50 hover:text-white'
+                className={`px-2.5 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors ${
+                  menuSort === 'qty'
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
+                    : 'text-white/55 hover:text-white'
                 }`}
               >
                 Qty Terjual
@@ -1532,79 +1957,202 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
             </div>
           </div>
 
-          {/* Top 10 vs Bottom 10 */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Top 10 */}
-            <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-5 space-y-3">
-              <div className="flex items-center justify-between">
+          {/* SECTION 1: LAYANAN (TERLARIS & KURANG LAKU) */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between px-1">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                1. Layanan / Treatment Salon ({layananGroup.totalItems} item terjual)
+              </h4>
+              <span className="text-[11px] font-mono text-white/50">
+                Total Jasa: {fmtRp(kpis.omsetLayanan)}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Top 10 Layanan */}
+              <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-5 space-y-3">
                 <div>
                   <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
                     <ArrowUpRight className="w-4 h-4 text-emerald-400" />
-                    Top 10 Paling Laku
+                    Top 10 Layanan Terlaris
                   </h3>
-                  <p className="text-[11px] text-white/50">Penghasil penjualan tertinggi di periode ini</p>
+                  <p className="text-[11px] text-white/50">Treatment dengan kontribusi tertinggi di periode ini</p>
                 </div>
+                {(menuSort === 'omset' ? layananGroup.topByOmset : layananGroup.topByQty).length > 0 ? (
+                  <div className="space-y-2.5">
+                    {(menuSort === 'omset' ? layananGroup.topByOmset : layananGroup.topByQty)
+                      .slice(0, 10)
+                      .map((item: any, idx: number, arr: any[]) => {
+                        const maxVal = menuSort === 'omset' ? arr[0]?.omset || 1 : arr[0]?.qty || 1;
+                        const curVal = menuSort === 'omset' ? item.omset : item.qty;
+                        const pct = Math.max(4, Math.min(100, (curVal / maxVal) * 100));
+                        return (
+                          <div key={`top-lay-${item.nama}-${idx}`} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="truncate text-white/90 font-medium">
+                                <span className="text-emerald-400 font-mono mr-1.5">{idx + 1}.</span>
+                                {item.nama}
+                              </span>
+                              <span className="font-mono tabular-nums text-emerald-300 shrink-0">
+                                {fmtRp(item.omset)} <span className="text-white/50">({item.qty}x)</span>
+                              </span>
+                            </div>
+                            <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+                              <div className="h-full bg-emerald-400 rounded-full" style={{ width: `${pct}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-white/40 py-8 text-center">Belum ada data penjualan layanan.</p>
+                )}
               </div>
-              {topMenus.length > 0 ? (
-                <div className="space-y-2.5">
-                  {topMenus.slice(0, 10).map((item: any, idx: number) => {
-                    const maxVal = menuSort === 'omset' ? topMenus[0]?.omset || 1 : topMenus[0]?.qty || 1;
-                    const curVal = menuSort === 'omset' ? item.omset : item.qty;
-                    const pct = Math.max(4, Math.min(100, (curVal / maxVal) * 100));
-                    return (
-                      <div key={`top-${item.nama}-${idx}`} className="space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="truncate text-white/90 font-medium">
-                            <span className="text-emerald-400 font-mono mr-1.5">{idx + 1}.</span>
-                            {item.nama}
-                          </span>
-                          <span className="font-mono tabular-nums text-emerald-300 shrink-0">
-                            {fmtRp(item.omset)} <span className="text-white/50">({item.qty}x)</span>
-                          </span>
-                        </div>
-                        <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
-                          <div className="h-full bg-emerald-400 rounded-full" style={{ width: `${pct}%` }} />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-xs text-white/40 py-8 text-center">Belum ada data penjualan menu.</p>
-              )}
-            </div>
 
-            {/* Bottom 10 */}
-            <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-5 space-y-3">
-              <div>
-                <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
-                  <ArrowDownRight className="w-4 h-4 text-amber-400" />
-                  Bottom 10 Kurang Laku
-                </h3>
-                <p className="text-[11px] text-white/50">
-                  Kandidat evaluasi harga, bundling paket, atau promosi kasir
-                </p>
-              </div>
-              {bottomMenus.length > 0 ? (
-                <div className="divide-y divide-white/5">
-                  {bottomMenus.slice(0, 10).map((item: any, idx: number) => (
-                    <div key={`bot-${item.nama}-${idx}`} className="py-2 flex items-center justify-between gap-2 text-xs">
-                      <div className="min-w-0">
-                        <p className="truncate text-white/85">{item.nama}</p>
-                        <p className="text-[10px] text-white/40 uppercase">{item.tipe} • Top: {item.cabangTop}</p>
-                      </div>
-                      <div className="text-right font-mono tabular-nums shrink-0">
-                        <span className="text-amber-300 font-medium">{item.qty}x</span>
-                        <span className="text-white/50 ml-2">{fmtRp(item.omset)}</span>
-                      </div>
-                    </div>
-                  ))}
+              {/* Bottom 10 Layanan */}
+              <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-5 space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
+                    <ArrowDownRight className="w-4 h-4 text-amber-400" />
+                    Bottom 10 Layanan Kurang Laku
+                  </h3>
+                  <p className="text-[11px] text-white/50">
+                    Kandidat evaluasi harga treatment, bundling paket, atau edukasi terapis
+                  </p>
                 </div>
-              ) : (
-                <p className="text-xs text-white/40 py-8 text-center">Belum ada data menu.</p>
-              )}
+                {(layananGroup.bottomItems || []).length > 0 ? (
+                  <div className="divide-y divide-white/5">
+                    {layananGroup.bottomItems.slice(0, 10).map((item: any, idx: number) => (
+                      <div key={`bot-lay-${item.nama}-${idx}`} className="py-2 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <p className="truncate text-white/85">{item.nama}</p>
+                          <p className="text-[10px] text-white/40">Cabang terbanyak: {item.cabangTop}</p>
+                        </div>
+                        <div className="text-right font-mono tabular-nums shrink-0">
+                          <span className="text-amber-300 font-medium">{item.qty}x</span>
+                          <span className="text-white/50 ml-2">{fmtRp(item.omset)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-white/40 py-8 text-center">Belum ada data layanan.</p>
+                )}
+              </div>
             </div>
           </div>
+
+          {/* SECTION 2: PRODUK RETAIL (TERLARIS & KURANG LAKU) */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between px-1">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                2. Produk Retail & Homecare ({produkGroup.totalItems} item terjual)
+              </h4>
+              <span className="text-[11px] font-mono text-white/50">
+                Total Produk: {fmtRp(kpis.omsetProduk)}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Top 10 Produk */}
+              <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-5 space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
+                    <ArrowUpRight className="w-4 h-4 text-sky-400" />
+                    Top 10 Produk Terlaris
+                  </h3>
+                  <p className="text-[11px] text-white/50">Produk retail yang paling diminati pelanggan</p>
+                </div>
+                {(menuSort === 'omset' ? produkGroup.topByOmset : produkGroup.topByQty).length > 0 ? (
+                  <div className="space-y-2.5">
+                    {(menuSort === 'omset' ? produkGroup.topByOmset : produkGroup.topByQty)
+                      .slice(0, 10)
+                      .map((item: any, idx: number, arr: any[]) => {
+                        const maxVal = menuSort === 'omset' ? arr[0]?.omset || 1 : arr[0]?.qty || 1;
+                        const curVal = menuSort === 'omset' ? item.omset : item.qty;
+                        const pct = Math.max(4, Math.min(100, (curVal / maxVal) * 100));
+                        return (
+                          <div key={`top-prod-${item.nama}-${idx}`} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="truncate text-white/90 font-medium">
+                                <span className="text-sky-400 font-mono mr-1.5">{idx + 1}.</span>
+                                {item.nama}
+                              </span>
+                              <span className="font-mono tabular-nums text-sky-300 shrink-0">
+                                {fmtRp(item.omset)} <span className="text-white/50">({item.qty}x)</span>
+                              </span>
+                            </div>
+                            <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+                              <div className="h-full bg-sky-400 rounded-full" style={{ width: `${pct}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-white/40 py-8 text-center">Belum ada data penjualan produk.</p>
+                )}
+              </div>
+
+              {/* Bottom 10 Produk */}
+              <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-5 space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
+                    <ArrowDownRight className="w-4 h-4 text-amber-400" />
+                    Bottom 10 Produk Kurang Laku
+                  </h3>
+                  <p className="text-[11px] text-white/50">
+                    Kandidat display ulang di meja kasir, bundling dengan treatment, atau evaluasi stok
+                  </p>
+                </div>
+                {(produkGroup.bottomItems || []).length > 0 ? (
+                  <div className="divide-y divide-white/5">
+                    {produkGroup.bottomItems.slice(0, 10).map((item: any, idx: number) => (
+                      <div key={`bot-prod-${item.nama}-${idx}`} className="py-2 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <p className="truncate text-white/85">{item.nama}</p>
+                          <p className="text-[10px] text-white/40">
+                            {item.sku ? `SKU ${item.sku} · ` : ''}Cabang terbanyak: {item.cabangTop}
+                          </p>
+                        </div>
+                        <div className="text-right font-mono tabular-nums shrink-0">
+                          <span className="text-amber-300 font-medium">{item.qty}x</span>
+                          <span className="text-white/50 ml-2">{fmtRp(item.omset)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-white/40 py-8 text-center">Belum ada data produk.</p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* SECTION 3: PAKET LAYANAN (RINGKAS JIKA ADA) */}
+          {paketGroup.totalItems > 0 && (
+            <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">3. Paket Bundling Terjual ({paketGroup.totalItems} paket)</h3>
+                  <p className="text-[11px] text-white/50">Total omset paket: {fmtRp(kpis.omsetPaket)}</p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 divide-y md:divide-y-0 divide-white/5">
+                {(menuSort === 'omset' ? paketGroup.topByOmset : paketGroup.topByQty)
+                  .slice(0, 8)
+                  .map((item: any, idx: number) => (
+                    <div key={`pkg-${item.nama}-${idx}`} className="py-2 flex items-center justify-between gap-2 text-xs border-b border-white/5">
+                      <span className="truncate text-white/90">
+                        <span className="text-violet-400 font-mono mr-1.5">{idx + 1}.</span>
+                        {item.nama}
+                      </span>
+                      <span className="font-mono tabular-nums text-violet-300 shrink-0">
+                        {fmtRp(item.omset)} <span className="text-white/45">({item.qty}x)</span>
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
 
           {/* Promo Effectiveness Ranking */}
           <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-5 space-y-4">
@@ -1958,44 +2506,52 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
         </div>
       )}
 
-      {/* ==================== TAB 5: PELANGGAN & WIN-BACK ==================== */}
+      {/* ==================== TAB 6: PELANGGAN, ULANG TAHUN & FOLLOW-UP ==================== */}
       {activeTab === 'pelanggan' && (
         <div className="space-y-5">
-          {/* 4 Customer Health KPIs */}
+          {/* 4 Customer & Engagement KPIs */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-4 space-y-1">
-              <span className="text-[11px] uppercase tracking-wider text-white/50">VIP Loyal (≥ 2x)</span>
-              <p className="text-2xl font-semibold text-emerald-400 font-mono tabular-nums">
-                {(radarData?.customerRadar?.vipCount || 0).toLocaleString('id-ID')}
-              </p>
-              <p className="text-[11px] text-white/45">
-                Dari {(radarData?.customerRadar?.totalUniqueCustomers || 0).toLocaleString('id-ID')} pelanggan
-              </p>
-            </div>
-            <div className="bg-[#041b16]/85 border border-amber-500/25 rounded-2xl p-4 space-y-1">
-              <span className="text-[11px] uppercase tracking-wider text-amber-300/80">
-                Mulai Dingin ({coldDays}–{churnDays - 1} hr)
+            <div className="bg-[#041b16]/85 border border-amber-400/25 rounded-2xl p-4 space-y-1">
+              <span className="text-[11px] uppercase tracking-wider text-amber-300/85 flex items-center gap-1.5">
+                <Gift className="w-3.5 h-3.5" />
+                Ulang Tahun (7 Hr)
               </span>
-              <p className="text-2xl font-semibold text-amber-400 font-mono tabular-nums">
-                {(radarData?.customerRadar?.coolingCount || 0).toLocaleString('id-ID')}
+              <p className="text-2xl font-semibold text-amber-300 font-mono tabular-nums">
+                {((radarData?.birthdayRadar?.todayCount || 0) + (radarData?.birthdayRadar?.upcoming7dCount || 0)).toLocaleString('id-ID')}
               </p>
-              <p className="text-[11px] text-white/50">Prioritas utama di-follow up WA</p>
+              <p className="text-[11px] text-white/50 font-mono tabular-nums">
+                Hari ini: {radarData?.birthdayRadar?.todayCount || 0} · Tersimpan: {radarData?.birthdayRadar?.totalWithDob || 0}
+              </p>
             </div>
-            <div className="bg-[#041b16]/85 border border-rose-500/25 rounded-2xl p-4 space-y-1">
-              <span className="text-[11px] uppercase tracking-wider text-rose-300/80">
-                Risiko Hilang (≥ {churnDays} hr)
+            <div className="bg-[#041b16]/85 border border-sky-400/25 rounded-2xl p-4 space-y-1">
+              <span className="text-[11px] uppercase tracking-wider text-sky-300/85 flex items-center gap-1.5">
+                <CalendarClock className="w-3.5 h-3.5" />
+                Waktunya Treatment
+              </span>
+              <p className="text-2xl font-semibold text-sky-300 font-mono tabular-nums">
+                {(radarData?.customerRadar?.treatmentFollowUpCount || 0).toLocaleString('id-ID')}
+              </p>
+              <p className="text-[11px] text-white/50">Siap di-follow up sesuai siklus jasa</p>
+            </div>
+            <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-4 space-y-1">
+              <span className="text-[11px] uppercase tracking-wider text-white/55">
+                Mulai Dingin / Hilang
               </span>
               <p className="text-2xl font-semibold text-rose-400 font-mono tabular-nums">
-                {(radarData?.customerRadar?.churnCount || 0).toLocaleString('id-ID')}
+                {((radarData?.customerRadar?.coolingCount || 0) + (radarData?.customerRadar?.churnCount || 0)).toLocaleString('id-ID')}
               </p>
-              <p className="text-[11px] text-white/50">Pelanggan repeat lama belum kembali</p>
+              <p className="text-[11px] text-white/50 font-mono tabular-nums">
+                Dingin: {radarData?.customerRadar?.coolingCount || 0} · Hilang: {radarData?.customerRadar?.churnCount || 0}
+              </p>
             </div>
             <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-4 space-y-1">
               <span className="text-[11px] uppercase tracking-wider text-white/50">Potensi Win-Back</span>
-              <p className="text-xl font-semibold text-white font-mono tabular-nums">
+              <p className="text-xl font-semibold text-emerald-400 font-mono tabular-nums">
                 {fmtRp(radarData?.customerRadar?.potentialWinBackValue || 0)}
               </p>
-              <p className="text-[11px] text-white/45">Estimasi 1x kunjungan kembali</p>
+              <p className="text-[11px] text-white/45">
+                VIP Loyal: {(radarData?.customerRadar?.vipCount || 0).toLocaleString('id-ID')} pelanggan
+              </p>
             </div>
           </div>
 
@@ -2004,6 +2560,14 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 {[
+                  {
+                    id: 'birthday',
+                    label: `Ulang Tahun (${(radarData?.birthdayRadar?.todayCount || 0) + (radarData?.birthdayRadar?.upcoming7dCount || 0)})`
+                  },
+                  {
+                    id: 'followup',
+                    label: `Waktunya Treatment (${radarData?.customerRadar?.treatmentFollowUpCount || 0})`
+                  },
                   { id: 'cooling', label: `Mulai Dingin (${radarData?.customerRadar?.coolingCount || 0})` },
                   { id: 'churn', label: `Risiko Hilang (${radarData?.customerRadar?.churnCount || 0})` },
                   { id: 'vip', label: `VIP Loyal (${radarData?.customerRadar?.vipLoyal?.length || 0})` },
@@ -2012,7 +2576,7 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
                   <button
                     key={seg.id}
                     type="button"
-                    onClick={() => setCustomerSegment(seg.id as any)}
+                    onClick={() => setCustomerSegment(seg.id as CustomerSegmentTab)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
                       customerSegment === seg.id
                         ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
@@ -2024,32 +2588,34 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
                 ))}
               </div>
 
-              <div className="flex items-center gap-2 text-xs flex-wrap">
-                <label className="text-white/50 flex items-center gap-1.5">
-                  Batas hari:
-                  <select
-                    value={coldDays}
-                    onChange={(e) => setColdDays(Number(e.target.value))}
-                    className="bg-black/40 border border-white/10 rounded-lg px-2 py-1 text-xs text-white"
-                  >
-                    <option value={30}>30 hari</option>
-                    <option value={45}>45 hari</option>
-                    <option value={60}>60 hari</option>
-                  </select>
-                </label>
-                <label className="text-white/50 flex items-center gap-1.5">
-                  Min kunjungan:
-                  <select
-                    value={minVisits}
-                    onChange={(e) => setMinVisits(Number(e.target.value))}
-                    className="bg-black/40 border border-white/10 rounded-lg px-2 py-1 text-xs text-white"
-                  >
-                    <option value={1}>≥ 1x</option>
-                    <option value={2}>≥ 2x</option>
-                    <option value={3}>≥ 3x</option>
-                  </select>
-                </label>
-              </div>
+              {(customerSegment === 'cooling' || customerSegment === 'churn' || customerSegment === 'onetime') && (
+                <div className="flex items-center gap-2 text-xs flex-wrap">
+                  <label className="text-white/50 flex items-center gap-1.5">
+                    Batas hari:
+                    <select
+                      value={coldDays}
+                      onChange={(e) => setColdDays(Number(e.target.value))}
+                      className="bg-black/40 border border-white/10 rounded-lg px-2 py-1 text-xs text-white"
+                    >
+                      <option value={30}>30 hari</option>
+                      <option value={45}>45 hari</option>
+                      <option value={60}>60 hari</option>
+                    </select>
+                  </label>
+                  <label className="text-white/50 flex items-center gap-1.5">
+                    Min kunjungan:
+                    <select
+                      value={minVisits}
+                      onChange={(e) => setMinVisits(Number(e.target.value))}
+                      className="bg-black/40 border border-white/10 rounded-lg px-2 py-1 text-xs text-white"
+                    >
+                      <option value={1}>≥ 1x</option>
+                      <option value={2}>≥ 2x</option>
+                      <option value={3}>≥ 3x</option>
+                    </select>
+                  </label>
+                </div>
+              )}
             </div>
 
             <div className="relative">
@@ -2062,12 +2628,184 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
                 className="w-full bg-black/30 border border-white/10 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-emerald-400/50"
               />
             </div>
+
+            {dobFeedback && (
+              <div
+                className={`text-xs rounded-xl px-3.5 py-2 border ${
+                  dobFeedback.type === 'ok'
+                    ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-300'
+                    : 'bg-rose-500/10 border-rose-400/30 text-rose-300'
+                }`}
+              >
+                {dobFeedback.text}
+              </div>
+            )}
           </div>
+
+          {/* Quick Add Birthday Form (Tanggal & Bulan saja — solusi untuk kasir/CS yang tidak tulis tahun lahir) */}
+          {customerSegment === 'birthday' && (
+            <div className="bg-[#041b16]/85 border border-amber-400/20 rounded-2xl p-4 space-y-3">
+              <div>
+                <h3 className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
+                  <Plus className="w-3.5 h-3.5" />
+                  Catat Ulang Tahun Pelanggan (Cukup Tanggal & Bulan — Tanpa Tahun)
+                </h3>
+                <p className="text-[11px] text-white/50 mt-0.5">
+                  Data otomatis digabung dengan Report Ulang Tahun Kluto. Anda juga bisa klik "+ Set Ultah" langsung di tab VIP Loyal.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
+                <input
+                  type="text"
+                  value={newBdNama}
+                  onChange={(e) => setNewBdNama(e.target.value)}
+                  placeholder="Nama pelanggan..."
+                  className="sm:col-span-4 bg-black/35 border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-emerald-400/50"
+                />
+                <input
+                  type="text"
+                  value={newBdHp}
+                  onChange={(e) => setNewBdHp(e.target.value)}
+                  placeholder="No WA (08...)"
+                  className="sm:col-span-3 bg-black/35 border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-mono placeholder:text-white/35 focus:outline-none focus:border-emerald-400/50"
+                />
+                <select
+                  value={newBdDay}
+                  onChange={(e) => setNewBdDay(Number(e.target.value))}
+                  className="sm:col-span-1 bg-black/35 border border-white/10 rounded-xl px-2 py-2 text-xs text-white font-mono"
+                >
+                  {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={newBdMonth}
+                  onChange={(e) => setNewBdMonth(Number(e.target.value))}
+                  className="sm:col-span-2 bg-black/35 border border-white/10 rounded-xl px-2 py-2 text-xs text-white"
+                >
+                  {MONTH_NAMES_ID.map((mName, idx) => (
+                    <option key={mName} value={idx + 1}>
+                      {mName}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={savingDob || !newBdNama.trim()}
+                  onClick={() =>
+                    handleSaveBirthday({
+                      nama: newBdNama.trim(),
+                      hp: newBdHp.trim(),
+                      day: newBdDay,
+                      month: newBdMonth,
+                      cabang: branch
+                    })
+                  }
+                  className="sm:col-span-2 py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-[#031a15] text-xs font-semibold whitespace-nowrap transition-colors"
+                >
+                  {savingDob ? 'Menyimpan...' : 'Simpan'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Customer List */}
           <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl divide-y divide-white/5 overflow-hidden">
             {filteredCustomers.length > 0 ? (
-              filteredCustomers.slice(0, 60).map((c: any) => {
+              filteredCustomers.slice(0, 70).map((c: any) => {
+                if (customerSegment === 'birthday') {
+                  const bdWa = buildBirthdayWaLink(c.waPhone, c.nama, c.favoriteBranch, c.isToday);
+                  return (
+                    <div
+                      key={`bd-${c.key}`}
+                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-white/[0.02]"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-white">{c.nama}</span>
+                          <span className="text-[11px] font-mono text-white/45">{c.hp || 'Tanpa HP'}</span>
+                          <span className="text-[11px] text-emerald-300/85">· {c.favoriteBranch}</span>
+                        </div>
+                        <p className="text-xs text-white/65 font-mono tabular-nums">
+                          Ultah:{' '}
+                          <span className={c.isToday ? 'text-amber-300 font-semibold' : 'text-white/90'}>
+                            {c.day} {MONTH_NAMES_ID[(c.month || 1) - 1]} ({c.isToday ? 'HARI INI!' : `${c.daysUntil} hari lagi`})
+                          </span>
+                          {c.visitCount > 0 && (
+                            <span className="text-white/50 font-sans">
+                              {' '}· {c.visitCount}x datang ({fmtShortRp(c.totalSpend)})
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {bdWa ? (
+                          <a
+                            href={bdWa}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            Kirim Ucapan WA
+                          </a>
+                        ) : (
+                          <span className="text-[11px] text-white/30 px-2">No WA -</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (customerSegment === 'followup') {
+                  const fuWa = buildTreatmentWaLink(
+                    c.waPhone,
+                    c.nama,
+                    c.lastTreatment,
+                    c.favoriteBranch,
+                    c.daysSince
+                  );
+                  return (
+                    <div
+                      key={`fu-${c.key}`}
+                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-white/[0.02]"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-white">{c.nama}</span>
+                          <span className="text-[11px] font-mono text-white/45">{c.hp || 'Tanpa HP'}</span>
+                          <span className="text-[11px] text-emerald-300/85">· {c.favoriteBranch}</span>
+                        </div>
+                        <p className="text-xs text-white/65 truncate">
+                          Treatment terakhir: <span className="text-white/90 font-medium">{c.lastTreatment}</span> ·{' '}
+                          <span className="text-sky-300 font-mono tabular-nums">{c.daysSince} hr lalu</span> ({c.cycleLabel})
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
+                        <div className="text-left sm:text-right font-mono tabular-nums">
+                          <div className="text-xs font-semibold text-emerald-400">{fmtRp(c.totalSpend)}</div>
+                          <div className="text-[11px] text-white/50">{c.visitCount}x kunjungan</div>
+                        </div>
+                        {fuWa ? (
+                          <a
+                            href={fuWa}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-300 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            Follow-Up WA
+                          </a>
+                        ) : (
+                          <span className="text-[11px] text-white/30 px-2">No WA -</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
                 const waUrl = buildWaLink(
                   c.waPhone,
                   c.nama,
@@ -2075,59 +2813,146 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
                   c.favoriteBranch,
                   customerSegment
                 );
+                const askBdWa = buildAskBirthdayWaLink(c.waPhone, c.nama, c.favoriteBranch);
+                const isEditingThisDob = editingDobKey === c.key;
+
                 return (
-                  <div
-                    key={c.key}
-                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-white/[0.02]"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-semibold text-white">{c.nama}</span>
-                        <span className="text-[11px] font-mono text-white/45">{c.hp || 'Tanpa HP'}</span>
-                        <span className="text-[11px] text-emerald-300/85">• {c.favoriteBranch}</span>
+                  <div key={c.key} className="p-4 space-y-2.5 hover:bg-white/[0.02]">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-white">{c.nama}</span>
+                          <span className="text-[11px] font-mono text-white/45">{c.hp || 'Tanpa HP'}</span>
+                          <span className="text-[11px] text-emerald-300/85">· {c.favoriteBranch}</span>
+                          {c.dobDay && c.dobMonth && (
+                            <span className="text-[11px] font-mono text-amber-300/90">
+                              · Ultah {c.dobDay} {MONTH_NAMES_ID[c.dobMonth - 1]}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-white/60 truncate">
+                          Terakhir: <span className="text-white/85">{fmtDateShort(c.lastVisitISO)}</span> (
+                          <span
+                            className={
+                              c.daysSince >= churnDays
+                                ? 'text-rose-400 font-medium'
+                                : c.daysSince >= coldDays
+                                ? 'text-amber-300 font-medium'
+                                : 'text-emerald-400'
+                            }
+                          >
+                            {c.daysSince} hari lalu
+                          </span>
+                          ) · Layanan: <span className="text-white/80">{c.lastItems?.join(', ') || c.favoriteItem}</span>
+                        </p>
                       </div>
-                      <p className="text-xs text-white/60 truncate">
-                        Terakhir: <span className="text-white/85">{fmtDateShort(c.lastVisitISO)}</span> (
-                        <span
-                          className={
-                            c.daysSince >= churnDays
-                              ? 'text-rose-400 font-medium'
-                              : c.daysSince >= coldDays
-                              ? 'text-amber-300 font-medium'
-                              : 'text-emerald-400'
-                          }
-                        >
-                          {c.daysSince} hari lalu
-                        </span>
-                        ) • Layanan: <span className="text-white/80">{c.lastItems?.join(', ') || c.favoriteItem}</span>
-                      </p>
+
+                      <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 flex-wrap">
+                        <div className="text-left sm:text-right font-mono tabular-nums mr-1">
+                          <div className="text-xs font-semibold text-emerald-400">{fmtRp(c.totalSpend)}</div>
+                          <div className="text-[11px] text-white/50">{c.visitCount}x kunjungan</div>
+                        </div>
+
+                        {!c.dobDay && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingDobKey(isEditingThisDob ? null : c.key);
+                              setEditDobDay(1);
+                              setEditDobMonth(1);
+                            }}
+                            className="px-2.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-white/75 text-[11px] font-medium whitespace-nowrap transition-colors"
+                          >
+                            + Set Ultah
+                          </button>
+                        )}
+
+                        {!c.dobDay && customerSegment === 'vip' && askBdWa && (
+                          <a
+                            href={askBdWa}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/30 text-amber-200 text-[11px] font-medium whitespace-nowrap transition-colors"
+                          >
+                            Tanya Ultah WA
+                          </a>
+                        )}
+
+                        {waUrl ? (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-300 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            Chat WA
+                          </a>
+                        ) : (
+                          <span className="text-[11px] text-white/30 px-2">No WA -</span>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
-                      <div className="text-left sm:text-right font-mono tabular-nums">
-                        <div className="text-xs font-semibold text-emerald-400">{fmtRp(c.totalSpend)}</div>
-                        <div className="text-[11px] text-white/50">{c.visitCount}x kunjungan</div>
-                      </div>
-                      {waUrl ? (
-                        <a
-                          href={waUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-300 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    {isEditingThisDob && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10 text-xs">
+                        <span className="text-white/55 text-[11px]">Simpan Tgl & Bulan Lahir:</span>
+                        <select
+                          value={editDobDay}
+                          onChange={(e) => setEditDobDay(Number(e.target.value))}
+                          className="bg-black/40 border border-white/15 rounded-lg px-2 py-1 text-xs text-white font-mono"
                         >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          Chat WA
-                        </a>
-                      ) : (
-                        <span className="text-[11px] text-white/30 px-2">No WA -</span>
-                      )}
-                    </div>
+                          {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
+                            <option key={d} value={d}>
+                              {d}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={editDobMonth}
+                          onChange={(e) => setEditDobMonth(Number(e.target.value))}
+                          className="bg-black/40 border border-white/15 rounded-lg px-2 py-1 text-xs text-white"
+                        >
+                          {MONTH_NAMES_ID.map((mName, idx) => (
+                            <option key={mName} value={idx + 1}>
+                              {mName}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={savingDob}
+                          onClick={() =>
+                            handleSaveBirthday({
+                              customerKey: c.key,
+                              nama: c.nama,
+                              hp: c.hp,
+                              day: editDobDay,
+                              month: editDobMonth,
+                              cabang: c.favoriteBranch
+                            })
+                          }
+                          className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#031a15] font-semibold text-xs"
+                        >
+                          {savingDob ? '...' : 'Simpan'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingDobKey(null)}
+                          className="px-2 py-1 text-white/50 hover:text-white text-xs"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })
             ) : (
               <div className="py-10 text-center text-xs text-white/45 px-4">
-                {hasStoredTrx
+                {customerSegment === 'birthday'
+                  ? 'Belum ada pelanggan ulang tahun dalam 30 hari ke depan. Jalankan Sync Kluto (untuk menarik Report Ulang Tahun) atau catat manual Tgl & Bulan di form atas.'
+                  : hasStoredTrx
                   ? 'Tidak ada pelanggan yang cocok pada segmen & filter ini.'
                   : 'Tarik data Kluto terlebih dahulu (disarankan 90 hari terakhir) agar Radar Pelanggan terisi otomatis.'}
               </div>

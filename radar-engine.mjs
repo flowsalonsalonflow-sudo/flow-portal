@@ -92,7 +92,10 @@ export function createRadarManager(dataDir) {
     lastSyncRange: null,
     transactions: [],
     promos: [],
-    packages: []
+    packages: [],
+    birthdays: [],
+    customBirthdays: {},
+    aiInsightsCache: {}
   };
 
   let discordConfig = {
@@ -117,7 +120,12 @@ export function createRadarManager(dataDir) {
         ...parsed,
         transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
         promos: Array.isArray(parsed.promos) ? parsed.promos : [],
-        packages: Array.isArray(parsed.packages) ? parsed.packages : []
+        packages: Array.isArray(parsed.packages) ? parsed.packages : [],
+        birthdays: Array.isArray(parsed.birthdays) ? parsed.birthdays : [],
+        customBirthdays:
+          parsed.customBirthdays && typeof parsed.customBirthdays === 'object' ? parsed.customBirthdays : {},
+        aiInsightsCache:
+          parsed.aiInsightsCache && typeof parsed.aiInsightsCache === 'object' ? parsed.aiInsightsCache : {}
       };
     } catch (e) {
       console.warn('Gagal membaca radar-analytics.json:', e.message);
@@ -151,11 +159,78 @@ export function createRadarManager(dataDir) {
     }
   }
 
+  function saveCustomBirthday(input = {}) {
+    const nama = String(input.nama || '').trim();
+    const hp = String(input.hp || '').replace(/[^\d+]/g, '').trim();
+    const waPhone = normalizeIndoWaPhone(hp);
+    const day = parseInt(String(input.day || ''), 10);
+    const month = parseInt(String(input.month || ''), 10);
+    const cabang = String(input.cabang || 'Semua').trim() || 'Semua';
+
+    if (!nama) {
+      return { status: 'error', message: 'Nama pelanggan wajib diisi.' };
+    }
+    if (!Number.isInteger(day) || day < 1 || day > 31 || !Number.isInteger(month) || month < 1 || month > 12) {
+      return { status: 'error', message: 'Tanggal (1–31) dan Bulan (1–12) lahir tidak valid.' };
+    }
+
+    const key =
+      String(input.customerKey || '').trim() ||
+      (waPhone && waPhone.length >= 9 ? `hp:${waPhone}` : `nm:${nama.toLowerCase().replace(/\s+/g, ' ')}`);
+
+    if (!store.customBirthdays || typeof store.customBirthdays !== 'object') {
+      store.customBirthdays = {};
+    }
+    store.customBirthdays[key] = {
+      key,
+      nama,
+      hp,
+      waPhone,
+      day,
+      month,
+      cabang,
+      updatedAt: new Date().toISOString()
+    };
+    saveStore();
+    return { status: 'sukses', entry: store.customBirthdays[key] };
+  }
+
+  function getCachedAiInsight(cacheKey) {
+    if (!cacheKey || !store.aiInsightsCache) return null;
+    const item = store.aiInsightsCache[cacheKey];
+    if (!item || !item.generatedAt) return null;
+    return item;
+  }
+
+  function setCachedAiInsight(cacheKey, insight) {
+    if (!cacheKey || !insight) return;
+    if (!store.aiInsightsCache || typeof store.aiInsightsCache !== 'object') {
+      store.aiInsightsCache = {};
+    }
+    store.aiInsightsCache[cacheKey] = insight;
+    // Batasi maksimal 30 cache periode terakhir agar file JSON tetap ramping
+    const keys = Object.keys(store.aiInsightsCache);
+    if (keys.length > 30) {
+      keys
+        .sort((a, b) =>
+          String(store.aiInsightsCache[a]?.generatedAt || '').localeCompare(
+            String(store.aiInsightsCache[b]?.generatedAt || '')
+          )
+        )
+        .slice(0, keys.length - 30)
+        .forEach((oldKey) => {
+          delete store.aiInsightsCache[oldKey];
+        });
+    }
+    saveStore();
+  }
+
   function mergeKlutoResult(result) {
     if (!result || typeof result !== 'object') return;
     const incomingTrx = Array.isArray(result.fullTransactions) ? result.fullTransactions : [];
     const incomingPromos = Array.isArray(result.promos) ? result.promos : [];
     const incomingPackages = Array.isArray(result.packages) ? result.packages : [];
+    const incomingBirthdays = Array.isArray(result.birthdays) ? result.birthdays : [];
 
     if (incomingTrx.length > 0) {
       const map = new Map();
@@ -184,6 +259,13 @@ export function createRadarManager(dataDir) {
       for (const pk of store.packages) if (pk && pk.id) pkMap.set(pk.id, pk);
       for (const pk of incomingPackages) if (pk && pk.id) pkMap.set(pk.id, pk);
       store.packages = Array.from(pkMap.values());
+    }
+
+    if (incomingBirthdays.length > 0) {
+      const bMap = new Map();
+      for (const bd of store.birthdays || []) if (bd && bd.id) bMap.set(bd.id, bd);
+      for (const bd of incomingBirthdays) if (bd && bd.id) bMap.set(bd.id, bd);
+      store.birthdays = Array.from(bMap.values());
     }
 
     store.lastUpdatedAt = new Date().toISOString();
@@ -305,6 +387,19 @@ export function createRadarManager(dataDir) {
 
     const voidList = [];
     const dailyMap = new Map();
+    const hourlyMap = new Map();
+    for (let hr = 9; hr <= 21; hr++) {
+      hourlyMap.set(hr, {
+        hour: hr,
+        label: `${String(hr).padStart(2, '0')}:00`,
+        omset: 0,
+        layanan: 0,
+        produk: 0,
+        paket: 0,
+        transaksi: 0,
+        voidCount: 0
+      });
+    }
     const branchMap = new Map();
     const paymentMap = new Map();
     const menuMap = new Map();
@@ -431,6 +526,17 @@ export function createRadarManager(dataDir) {
       dStat.omset += bayar;
       dStat.potongan += pot;
 
+      // Akumulasi tren per jam (untuk filter Hari Ini / 1 hari)
+      const timeMatch = String(t.waktu || '').match(/(?:T|\s|^)(\d{1,2}):(\d{2})/);
+      let parsedHour = timeMatch ? parseInt(timeMatch[1], 10) : 12;
+      if (isNaN(parsedHour)) parsedHour = 12;
+      const clampedHour = Math.max(9, Math.min(21, parsedHour));
+      const hStat = hourlyMap.get(clampedHour);
+      if (hStat) {
+        hStat.transaksi++;
+        hStat.omset += bayar;
+      }
+
       // Kunjungan Baru vs Repeat
       let visitStatus = t.kunjungan || '';
       if (!visitStatus) {
@@ -513,14 +619,17 @@ export function createRadarManager(dataDir) {
           omsetProduk += netSub;
           bStat.produk += netSub;
           dStat.produk += netSub;
+          if (hStat) hStat.produk += netSub;
         } else if (tipe === 'paket') {
           omsetPaket += netSub;
           bStat.paket += netSub;
           dStat.paket += netSub;
+          if (hStat) hStat.paket += netSub;
         } else {
           omsetLayanan += netSub;
           bStat.layanan += netSub;
           dStat.layanan += netSub;
+          if (hStat) hStat.layanan += netSub;
         }
 
         const mKey = `${tipe}__${String(it.nama || '').toLowerCase().trim()}`;
@@ -605,8 +714,77 @@ export function createRadarManager(dataDir) {
     const knownVisitTotal = customerBaruCount + customerRepeatCount;
     const repeatRate = knownVisitTotal > 0 ? (customerRepeatCount / knownVisitTotal) * 100 : 0;
 
-    // Daily trend sorted ascending
+    // Daily, Hourly, Weekly & Monthly trends sorted ascending
     const dailyTrend = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+    const hourlyTrend = Array.from(hourlyMap.values()).sort((a, b) => a.hour - b.hour);
+
+    const monthShortNames = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+    const fmtShortDate = (iso) => {
+      const p = String(iso || '').split('-');
+      if (p.length !== 3) return iso;
+      return `${parseInt(p[2], 10)} ${monthShortNames[parseInt(p[1], 10) - 1] || p[1]}`;
+    };
+
+    const weeklyMap = new Map();
+    const monthlyMap = new Map();
+    for (const d of dailyTrend) {
+      // Bucket mingguan (mulai Senin)
+      const dt = new Date(`${d.date}T00:00:00Z`);
+      if (!isNaN(dt.getTime())) {
+        const dow = dt.getUTCDay(); // 0=Min, 1=Sen...
+        const diffToMon = dow === 0 ? -6 : 1 - dow;
+        const mon = new Date(dt);
+        mon.setUTCDate(dt.getUTCDate() + diffToMon);
+        const sun = new Date(mon);
+        sun.setUTCDate(mon.getUTCDate() + 6);
+        const monISO = mon.toISOString().slice(0, 10);
+        const sunISO = sun.toISOString().slice(0, 10);
+        const wk = weeklyMap.get(monISO) || {
+          key: monISO,
+          label: `${fmtShortDate(monISO)} – ${fmtShortDate(sunISO)}`,
+          startDate: monISO,
+          endDate: sunISO,
+          omset: 0,
+          layanan: 0,
+          produk: 0,
+          paket: 0,
+          transaksi: 0,
+          voidCount: 0
+        };
+        wk.omset += d.omset;
+        wk.layanan += d.layanan;
+        wk.produk += d.produk;
+        wk.paket += d.paket;
+        wk.transaksi += d.transaksi;
+        wk.voidCount += d.voidCount;
+        weeklyMap.set(monISO, wk);
+      }
+
+      // Bucket bulanan (YYYY-MM)
+      const ym = String(d.date || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) {
+        const [yy, mm] = ym.split('-');
+        const mo = monthlyMap.get(ym) || {
+          key: ym,
+          label: `${monthShortNames[parseInt(mm, 10) - 1] || mm} ${yy}`,
+          omset: 0,
+          layanan: 0,
+          produk: 0,
+          paket: 0,
+          transaksi: 0,
+          voidCount: 0
+        };
+        mo.omset += d.omset;
+        mo.layanan += d.layanan;
+        mo.produk += d.produk;
+        mo.paket += d.paket;
+        mo.transaksi += d.transaksi;
+        mo.voidCount += d.voidCount;
+        monthlyMap.set(ym, mo);
+      }
+    }
+    const weeklyTrend = Array.from(weeklyMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+    const monthlyTrend = Array.from(monthlyMap.values()).sort((a, b) => a.key.localeCompare(b.key));
 
     // Branch breakdown sorted by omset desc
     const branchBreakdown = Array.from(branchMap.values())
@@ -738,11 +916,49 @@ export function createRadarManager(dataDir) {
       }
     }
 
+    // Gabungkan data Ulang Tahun dari Kluto Report Ulang Tahun + Catatan Manual DD/MM Radar
+    const dobIndexByKey = new Map();
+    const dobIndexByName = new Map();
+    const registerDob = (entry, source) => {
+      if (!entry || !entry.day || !entry.month) return;
+      const waP = normalizeIndoWaPhone(entry.hp || entry.waPhone || '');
+      const nmLow = String(entry.nama || '').toLowerCase().replace(/\s+/g, ' ').trim();
+      const rec = {
+        key: entry.key || (waP && waP.length >= 9 ? `hp:${waP}` : `nm:${nmLow}`),
+        nama: entry.nama || 'Pelanggan',
+        hp: entry.hp || '',
+        waPhone: waP,
+        day: Number(entry.day),
+        month: Number(entry.month),
+        cabang: entry.cabang || 'Semua',
+        source
+      };
+      if (rec.key) dobIndexByKey.set(rec.key, rec);
+      if (waP && waP.length >= 9) dobIndexByKey.set(`hp:${waP}`, rec);
+      if (nmLow) dobIndexByName.set(nmLow, rec);
+    };
+    for (const bd of store.birthdays || []) {
+      if (matchBranch(bd.cabang)) registerDob(bd, 'kluto');
+    }
+    for (const cbd of Object.values(store.customBirthdays || {})) {
+      if (!cbd) continue;
+      if (cbd.cabang === 'Semua' || matchBranch(cbd.cabang)) registerDob(cbd, 'manual');
+    }
+
+    const findCustomerDob = (c) => {
+      if (dobIndexByKey.has(c.key)) return dobIndexByKey.get(c.key);
+      if (c.waPhone && dobIndexByKey.has(`hp:${c.waPhone}`)) return dobIndexByKey.get(`hp:${c.waPhone}`);
+      const nmLow = String(c.nama || '').toLowerCase().replace(/\s+/g, ' ').trim();
+      if (nmLow && dobIndexByName.has(nmLow)) return dobIndexByName.get(nmLow);
+      return null;
+    };
+
     const allCustomers = Array.from(custMap.values()).map((c) => {
       const visitCount = Math.max(c.visitDates.size, 1);
       const daysSince = daysBetweenISO(c.lastVisitISO, todayISO);
       const favoriteBranch = Object.entries(c.branchCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || '-';
       const favoriteItem = Object.entries(c.itemCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || c.lastItems[0] || '-';
+      const dob = findCustomerDob(c);
       return {
         key: c.key,
         nama: c.nama,
@@ -757,9 +973,106 @@ export function createRadarManager(dataDir) {
         daysSince,
         favoriteBranch,
         favoriteItem,
-        lastItems: c.lastItems
+        lastItems: c.lastItems,
+        dobDay: dob ? dob.day : null,
+        dobMonth: dob ? dob.month : null,
+        dobSource: dob ? dob.source : null
       };
     });
+
+    // Hitung Birthday Radar (Hari Ini & 7 Hari Ke Depan)
+    const nowJkt = getJakartaNow();
+    const todayStartMs = Date.UTC(nowJkt.getFullYear(), nowJkt.getMonth(), nowJkt.getDate());
+    const daysUntilBirthday = (day, month) => {
+      const yr = nowJkt.getFullYear();
+      let nextMs = Date.UTC(yr, month - 1, day);
+      if (nextMs < todayStartMs) {
+        nextMs = Date.UTC(yr + 1, month - 1, day);
+      }
+      return Math.round((nextMs - todayStartMs) / (24 * 60 * 60 * 1000));
+    };
+
+    const birthdayMap = new Map();
+    const custByKey = new Map(allCustomers.map((c) => [c.key, c]));
+    const custByName = new Map(
+      allCustomers.map((c) => [String(c.nama || '').toLowerCase().replace(/\s+/g, ' ').trim(), c])
+    );
+    const allDobRecords = new Map();
+    for (const r of dobIndexByKey.values()) allDobRecords.set(r.key, r);
+    for (const r of dobIndexByName.values()) {
+      if (!allDobRecords.has(r.key)) allDobRecords.set(r.key, r);
+    }
+
+    for (const rec of allDobRecords.values()) {
+      const matchedCust =
+        custByKey.get(rec.key) ||
+        (rec.waPhone ? custByKey.get(`hp:${rec.waPhone}`) : null) ||
+        custByName.get(String(rec.nama || '').toLowerCase().replace(/\s+/g, ' ').trim()) ||
+        null;
+      const dUntil = daysUntilBirthday(rec.day, rec.month);
+      birthdayMap.set(rec.key, {
+        key: matchedCust?.key || rec.key,
+        nama: matchedCust?.nama || rec.nama,
+        hp: matchedCust?.hp || rec.hp,
+        waPhone: matchedCust?.waPhone || rec.waPhone,
+        day: rec.day,
+        month: rec.month,
+        daysUntil: dUntil,
+        isToday: dUntil === 0,
+        source: rec.source,
+        favoriteBranch: matchedCust?.favoriteBranch || rec.cabang || 'Flow Salon',
+        favoriteItem: matchedCust?.favoriteItem || '-',
+        visitCount: matchedCust?.visitCount || 0,
+        totalSpend: matchedCust?.totalSpend || 0,
+        lastVisitISO: matchedCust?.lastVisitISO || ''
+      });
+    }
+
+    const allBirthdayList = Array.from(birthdayMap.values()).sort(
+      (a, b) => a.daysUntil - b.daysUntil || b.totalSpend - a.totalSpend
+    );
+    const birthdaysToday = allBirthdayList.filter((b) => b.daysUntil === 0);
+    const birthdaysUpcoming7d = allBirthdayList.filter((b) => b.daysUntil > 0 && b.daysUntil <= 7);
+    const birthdaysUpcoming30d = allBirthdayList.filter((b) => b.daysUntil >= 0 && b.daysUntil <= 30);
+
+    // Hitung Follow-Up "Sudah Waktunya Treatment" berdasarkan siklus perawatan terakhir
+    const classifyTreatmentCycle = (itemsArr, favItem) => {
+      const combined = [...(itemsArr || []), favItem || ''].filter(Boolean);
+      for (const rawName of combined) {
+        const nm = String(rawName).toLowerCase();
+        // Skip item minuman/snack F&B
+        if (/aqua|mineral|kopi|coffee|teh|tea|drink|snack|minum|botol|tissue/i.test(nm)) continue;
+        if (/eyelash|lash|bulu\s*mata|nail|kuku|gel\s*polish|brow|alis|wax/i.test(nm)) {
+          return { treatment: rawName, idealDays: 21, minDays: 18, maxDays: 55, cycleLabel: 'Siklus 3–4 Minggu' };
+        }
+        if (/color|warna|balayage|highlight|bleach|smooth|keratin|rebond|perm|keriting|toning|gloss/i.test(nm)) {
+          return { treatment: rawName, idealDays: 60, minDays: 50, maxDays: 120, cycleLabel: 'Siklus 2–3 Bulan' };
+        }
+        if (/cut|potong|gunting|cream|mask|spa|facial|mani|pedi|totok|scrub|massage|treatment|blow|cuci|catok/i.test(nm)) {
+          return { treatment: rawName, idealDays: 30, minDays: 25, maxDays: 75, cycleLabel: 'Siklus 1 Bulan' };
+        }
+      }
+      const fallback = combined[0];
+      if (!fallback || fallback === '-') return null;
+      return { treatment: fallback, idealDays: 30, minDays: 25, maxDays: 75, cycleLabel: 'Siklus 1 Bulan' };
+    };
+
+    const treatmentFollowUp = allCustomers
+      .map((c) => {
+        const cycle = classifyTreatmentCycle(c.lastItems, c.favoriteItem);
+        if (!cycle) return null;
+        if (c.daysSince < cycle.minDays || c.daysSince > cycle.maxDays) return null;
+        return {
+          ...c,
+          lastTreatment: cycle.treatment,
+          idealDays: cycle.idealDays,
+          cycleLabel: cycle.cycleLabel,
+          overdueDays: Math.max(0, c.daysSince - cycle.idealDays)
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.totalSpend - a.totalSpend || b.visitCount - a.visitCount)
+      .slice(0, 100);
 
     const vipLoyal = allCustomers
       .filter((c) => c.visitCount >= 2)
@@ -851,6 +1164,9 @@ export function createRadarManager(dataDir) {
         repeatRate: Number(repeatRate.toFixed(1))
       },
       dailyTrend,
+      hourlyTrend,
+      weeklyTrend,
+      monthlyTrend,
       branchBreakdown,
       paymentBreakdown,
       voidList: voidList.slice(0, 100),
@@ -871,11 +1187,22 @@ export function createRadarManager(dataDir) {
         coolingCount: coolingDown.length,
         churnCount: atRiskChurn.length,
         oneTimeCount: oneTimeGone.length,
+        treatmentFollowUpCount: treatmentFollowUp.length,
         potentialWinBackValue: Math.round(potentialWinBackValue),
         vipLoyal,
         coolingDown,
         atRiskChurn,
-        oneTimeGone
+        oneTimeGone,
+        treatmentFollowUp
+      },
+      birthdayRadar: {
+        todayCount: birthdaysToday.length,
+        upcoming7dCount: birthdaysUpcoming7d.length,
+        totalWithDob: allBirthdayList.length,
+        customCount: Object.keys(store.customBirthdays || {}).length,
+        today: birthdaysToday.slice(0, 50),
+        upcoming7d: birthdaysUpcoming7d.slice(0, 60),
+        upcoming30d: birthdaysUpcoming30d.slice(0, 80)
       }
     };
   }
@@ -1081,6 +1408,9 @@ export function createRadarManager(dataDir) {
   return {
     mergeKlutoResult,
     computeSummary,
+    saveCustomBirthday,
+    getCachedAiInsight,
+    setCachedAiInsight,
     getPublicDiscordConfig,
     updateDiscordConfig,
     sendDiscordReport,

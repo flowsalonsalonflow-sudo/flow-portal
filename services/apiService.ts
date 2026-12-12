@@ -1144,6 +1144,77 @@ export const api = {
       0,
       true
     );
+  },
+
+  getRadarAiInsight: async (
+    email: string,
+    payload: {
+      start: string;
+      end: string;
+      branch: string;
+      forceRefresh?: boolean;
+      payrollSnapshot?: {
+        totalGaji: number;
+        rasioGaji: number;
+        bintangCount: number;
+        solidCount: number;
+        evaluasiCount: number;
+        topStaff: { nama: string; score: number; omset: number }[];
+      };
+    }
+  ) => {
+    const isVpsHost = typeof window !== 'undefined' && window.location.hostname === 'app.flowsalon.id';
+    if (!isVpsHost) {
+      return {
+        status: 'preview_offline',
+        message: 'Analisis AI Owner aktif otomatis di server VPS app.flowsalon.id.'
+      };
+    }
+    return await fetchWithTimeout(
+      `/absen/api/radar/ai-insight`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-email': email
+        },
+        body: JSON.stringify(payload)
+      },
+      45000,
+      0,
+      true
+    );
+  },
+
+  saveRadarBirthday: async (
+    email: string,
+    payload: {
+      customerKey?: string;
+      nama: string;
+      hp?: string;
+      day: number;
+      month: number;
+      cabang?: string;
+    }
+  ) => {
+    const isVpsHost = typeof window !== 'undefined' && window.location.hostname === 'app.flowsalon.id';
+    if (!isVpsHost) {
+      return { status: 'error', message: 'Penyimpanan tanggal lahir hanya tersedia di server VPS.' };
+    }
+    return await fetchWithTimeout(
+      `/absen/api/radar/birthday`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-email': email
+        },
+        body: JSON.stringify(payload)
+      },
+      15000,
+      0,
+      true
+    );
   }
 };
 

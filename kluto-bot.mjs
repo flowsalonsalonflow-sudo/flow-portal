@@ -644,7 +644,9 @@ export async function runKlutoSync(options = {}) {
       return true;
     }
     const voidAmt = Math.abs(
-      cleanRupiah(pickFirstRaw(trx, ['service_void', 'total_void', 'void_nominal', 'nominal_void', 'void_amount']) ?? 0)
+      cleanRupiah(
+        pickFirstRaw(trx, ['filtered_void', 'service_void', 'total_void', 'void_nominal', 'nominal_void', 'void_amount']) ?? 0
+      )
     );
     return voidAmt > 0;
   };
@@ -865,12 +867,12 @@ export async function runKlutoSync(options = {}) {
                       0
                   )
                 );
-                // Hitung sendiri subtotal normal dari qty * harga_item (sesuai kolom Subtotal Kluto!)
+                // Hitung sendiri subtotal normal dari qty * harga_item (sesuai kolom Harga Item Kluto)
                 const normalLineTotal = qty * hargaItem;
                 const subtotal =
                   normalLineTotal > 0
                     ? normalLineTotal
-                    : Math.abs(cleanRupiah(pickFirstRaw(item, ['subtotal', 'total_harga', 'service_total']) ?? 0));
+                    : Math.abs(cleanRupiah(pickFirstRaw(item, ['total_amount', 'subtotal', 'total_harga']) ?? 0));
 
                 const sig = `${noInvoice.toLowerCase()}__${nama.toLowerCase()}`;
                 const rawItemType = String(item.item_type || item.tipe || item.jenis || '').toLowerCase();
@@ -898,229 +900,167 @@ export async function runKlutoSync(options = {}) {
             const sumItems = mappedItems.reduce((s, it) => s + (Number(it.subtotal) || 0), 0);
             const sumItemDiscounts = mappedItems.reduce((s, it) => s + (Number(it.diskon_item) || 0), 0);
 
-            // Subtotal = jumlah harga normal semua item (qty * harga_item), bukan service_total yang sudah terpotong diskon!
-            const rawTotalHarga = pickFirstRaw(trx, [
+            // Prioritaskan kolom resmi Kluto Report Transaksi (`filtered_*`) agar 100% cocok sampai satuan rupiah!
+            const rawFilteredSubtotal = pickFirstRaw(trx, [
+              'filtered_subtotal',
               'total_harga',
               'service_total_harga',
               'service_subtotal',
               'subtotal',
               'sub_total',
-              'harga_total',
-              'bruto'
+              'harga_total'
             ]);
-            const parsedTotalHarga = Math.abs(cleanRupiah(rawTotalHarga ?? 0));
-            const totalHarga = sumItems > 0 ? sumItems : parsedTotalHarga;
+            const parsedFilteredSubtotal = Math.abs(cleanRupiah(rawFilteredSubtotal ?? 0));
+            const totalHarga = parsedFilteredSubtotal > 0 ? parsedFilteredSubtotal : sumItems;
+
+            const rawVoidAmt = pickFirstRaw(trx, ['filtered_void', 'void_nominal', 'total_void']);
+            const voidNominal = isVoid ? Math.abs(cleanRupiah(rawVoidAmt ?? 0)) || totalHarga : 0;
 
             const rawCharge =
               pickFirstRaw(trx, [
+                'filtered_charges',
+                'service_cc',
                 'charge_fee',
                 'service_charge_fee',
                 'service_charge',
-                'service_charge_rp',
                 'biaya_charge',
                 'biaya_admin',
-                'service_fee',
-                'edc_fee',
-                'payment_fee',
-                'fee'
+                'service_fee'
               ]) ?? pickByPattern(trx, /charge|edc_fee|biaya_admin|payment_fee/i, /persen|pct|nama|kode|id/i);
-            let chargeFee = Math.abs(cleanRupiah(rawCharge ?? 0));
+            let chargeFee = isVoid ? 0 : Math.abs(cleanRupiah(rawCharge ?? 0));
 
-            const rawPotongan =
-              pickFirstRaw(trx, [
-                'total_potongan',
-                'service_total_potongan',
-                'service_potongan',
-                'service_potongan_rp',
-                'service_diskon',
-                'service_disc',
-                'service_discount',
-                'service_diskon_rp',
-                'potongan_harga',
-                'potongan',
-                'diskon_rp',
-                'diskon',
-                'discount',
-                'total_diskon',
-                'diskon_total',
-                'promo_diskon',
-                'voucher_diskon',
-                'service_voucher',
-                'voucher_nominal'
-              ]) ?? pickByPattern(trx, /potong|diskon|disc|voucher_nom/i, /persen|pct|nama|kode|id|type|tipe|jenis/i);
-            let totalPotongan = Math.abs(cleanRupiah(rawPotongan ?? 0));
-            if (totalPotongan === 0 && sumItemDiscounts > 0) {
-              totalPotongan = sumItemDiscounts;
-            }
+            const rawFilteredPotongan = pickFirstRaw(trx, [
+              'filtered_potongan',
+              'total_potongan',
+              'service_total_potongan',
+              'service_potongan',
+              'potongan',
+              'total_diskon'
+            ]);
+            const rawManualPotongan =
+              Math.abs(cleanRupiah(trx.service_diskon_langsung ?? 0)) +
+              Math.abs(cleanRupiah(trx.service_nom_voc ?? 0)) +
+              Math.abs(cleanRupiah(trx.service_cashback ?? 0));
+            let totalPotongan = isVoid
+              ? 0
+              : rawFilteredPotongan !== undefined
+              ? Math.abs(cleanRupiah(rawFilteredPotongan))
+              : rawManualPotongan > 0
+              ? rawManualPotongan
+              : sumItemDiscounts;
 
-            const dp = Math.abs(
-              cleanRupiah(
-                pickFirstRaw(trx, ['dp', 'service_dp', 'total_dp', 'uang_muka']) ??
-                  pickByPattern(trx, /(?:^|_)dp(?:$|_)|uang_muka/i, /nama|id|tgl|date/i) ??
-                  0
-              )
-            );
-            const tips = Math.abs(
-              cleanRupiah(
-                pickFirstRaw(trx, ['tips', 'service_tips', 'total_tips']) ??
-                  pickByPattern(trx, /(?:^|_)tips?(?:$|_)/i, /nama|id/i) ??
-                  0
-              )
-            );
-            const pointUsed = Math.abs(
-              cleanRupiah(
-                pickFirstRaw(trx, ['point', 'service_point', 'potongan_point', 'point_bayar', 'redeem_point']) ??
-                  pickByPattern(trx, /point/i, /nama|id|dapat|earn/i) ??
-                  0
-              )
-            );
-            const belumBayar = Math.abs(
-              cleanRupiah(
-                pickFirstRaw(trx, ['belum_bayar', 'service_belum_bayar', 'kurang_bayar', 'sisa_bayar', 'piutang']) ??
-                  pickByPattern(trx, /belum_bayar|kurang_bayar|sisa_bayar|piutang/i) ??
-                  0
-              )
-            );
+            const dp = isVoid
+              ? 0
+              : Math.abs(
+                  cleanRupiah(pickFirstRaw(trx, ['filtered_dp', 'service_dp', 'dp', 'total_dp', 'uang_muka']) ?? 0)
+                );
+            const tips = isVoid
+              ? 0
+              : Math.abs(cleanRupiah(pickFirstRaw(trx, ['filtered_tips', 'service_tips', 'tips', 'total_tips']) ?? 0));
+            const pointUsed = isVoid
+              ? 0
+              : Math.abs(
+                  cleanRupiah(
+                    pickFirstRaw(trx, ['service_points', 'point', 'service_point', 'potongan_point', 'redeem_point']) ??
+                      0
+                  )
+                );
+            const belumBayar = isVoid
+              ? 0
+              : Math.abs(
+                  cleanRupiah(
+                    pickFirstRaw(trx, [
+                      'filtered_payment_left',
+                      'payment_left',
+                      'belum_bayar',
+                      'service_belum_bayar',
+                      'kurang_bayar'
+                    ]) ?? 0
+                  )
+                );
 
-            // service_total di Kluto umumnya adalah nilai bayar netto (setelah potongan), jadi masukkan ke daftar totalBayar
-            const rawBayarVal =
-              pickFirstRaw(trx, [
-                'total_bayar',
-                'service_total_bayar',
-                'service_grand_total',
-                'grand_total',
-                'service_bayar',
-                'service_netto',
-                'bayar',
-                'total_pembayaran',
-                'net_total',
-                'nominal_bayar',
-                'service_total'
-              ]) ??
-              pickByPattern(
-                trx,
-                /total_bayar|grand_total|service_bayar|service_total$|net_total|nominal_bayar/i,
-                /belum|kurang|sisa|metode|jenis|pembayaran|nama|id|harga|potong|diskon/i
-              );
+            const rawBayarVal = pickFirstRaw(trx, [
+              'filtered_payment',
+              'total_bayar',
+              'service_total_bayar',
+              'service_grand_total',
+              'grand_total',
+              'service_bayar',
+              'service_total'
+            ]);
             const parsedBayar = Math.abs(cleanRupiah(rawBayarVal ?? 0));
             const computedNet = Math.max(
               0,
               totalHarga + chargeFee - totalPotongan - dp - tips - pointUsed - belumBayar
             );
-            let totalBayar = isVoid
+            const totalBayar = isVoid
               ? 0
-              : rawBayarVal !== undefined && parsedBayar > 0
+              : rawBayarVal !== undefined
               ? parsedBayar
               : computedNet;
 
-            // Jika totalBayar lebih kecil dari totalHarga + chargeFee (dan potongan belum terisi), selisihnya adalah Potongan/Diskon!
-            if (
-              !isVoid &&
-              totalPotongan === 0 &&
-              totalHarga + chargeFee > totalBayar + dp + tips + pointUsed + belumBayar
-            ) {
-              totalPotongan = Math.max(
-                0,
-                totalHarga + chargeFee - totalBayar - dp - tips - pointUsed - belumBayar
-              );
-            }
-
-            // Jika totalBayar sudah termasuk Charge Fee (mis. Debit/EDC 1%) tanpa kolom charge_fee terpisah, hitung selisihnya!
-            if (
-              !isVoid &&
-              chargeFee === 0 &&
-              totalHarga > 0 &&
-              totalBayar + totalPotongan + dp + tips + pointUsed + belumBayar > totalHarga
-            ) {
-              chargeFee = Math.max(
-                0,
-                totalBayar + totalPotongan + dp + tips + pointUsed + belumBayar - totalHarga
-              );
-            }
-
-            // Jika Kluto mengirim charge_fee terpisah namun service_total belum menambahkannya, tambahkan ke totalBayar
-            if (
-              !isVoid &&
-              chargeFee > 0 &&
-              totalHarga > 0 &&
-              totalBayar === Math.max(0, totalHarga - totalPotongan - dp - tips - pointUsed - belumBayar)
-            ) {
-              totalBayar = Math.max(0, totalBayar + chargeFee);
-            }
-
-            const rawVisit = decodeHtmlText(
-              pickFirstRaw(trx, [
-                'kunjungan',
-                'service_kunjungan',
-                'visit_type',
-                'customer_visit',
-                'status_kunjungan',
-                'tipe_customer',
-                'status_pelanggan',
-                'visit'
-              ]) ??
-                pickByPattern(trx, /kunjung|visit|repeat/i, /id|tgl|date/i) ??
-                ''
-            );
+            // Kunjungan Baru vs Kembali dari `is_returning_cust` resmi Kluto
             let kunjungan = '';
-            if (/baru|new|first/i.test(rawVisit)) kunjungan = 'Baru';
-            else if (/kembali|repeat|lama|return/i.test(rawVisit)) kunjungan = 'Kembali';
+            if (trx.is_returning_cust !== undefined && trx.is_returning_cust !== null && trx.is_returning_cust !== '') {
+              const rc = String(trx.is_returning_cust).toLowerCase().trim();
+              if (rc === '1' || rc === 'true' || rc === 'y' || rc === 'yes' || /kembali|repeat/i.test(rc)) {
+                kunjungan = 'Kembali';
+              } else if (rc === '0' || rc === 'false' || rc === 'n' || rc === 'no' || /baru|new/i.test(rc)) {
+                kunjungan = 'Baru';
+              }
+            }
+            if (!kunjungan) {
+              const rawVisit = decodeHtmlText(
+                pickFirstRaw(trx, ['kunjungan', 'service_kunjungan', 'visit_type', 'status_kunjungan']) ?? ''
+              );
+              if (/baru|new|first/i.test(rawVisit)) kunjungan = 'Baru';
+              else if (/kembali|repeat|lama|return/i.test(rawVisit)) kunjungan = 'Kembali';
+            }
 
             const nestedCust = trx.customer && typeof trx.customer === 'object' ? trx.customer : null;
             const customerNama = decodeHtmlText(
               pickFirstRaw(trx, [
+                'cust_nama',
                 'customer_nama',
                 'customer_name',
-                'cust_nama',
                 'cust_name',
                 'pelanggan_nama',
-                'nama_pelanggan',
-                'nama_customer',
-                'pelanggan',
-                'member_nama'
+                'nama_pelanggan'
               ]) ??
                 (typeof trx.customer === 'string' ? trx.customer : undefined) ??
-                (nestedCust ? pickFirstRaw(nestedCust, ['nama', 'name', 'customer_nama']) : undefined) ??
-                pickByPattern(trx, /cust.*nam|pelanggan|member_nam/i, /id|hp|telp|phone|wa/i) ??
+                (nestedCust ? pickFirstRaw(nestedCust, ['nama', 'name', 'cust_nama']) : undefined) ??
                 ''
             );
             const customerHp = String(
               pickFirstRaw(trx, [
+                'cust_no_hp',
                 'customer_telp',
                 'customer_hp',
                 'customer_no_hp',
-                'customer_phone',
                 'cust_hp',
                 'cust_telp',
-                'no_hp_customer',
-                'hp_customer',
-                'telp',
-                'no_hp',
-                'hp',
-                'whatsapp',
-                'wa'
+                'no_hp'
               ]) ??
-                (nestedCust ? pickFirstRaw(nestedCust, ['telp', 'hp', 'no_hp', 'phone', 'wa']) : undefined) ??
-                pickByPattern(trx, /cust.*(hp|telp|phone|wa)|no_hp|telp|whatsapp/i, /id|nama/i) ??
+                (nestedCust ? pickFirstRaw(nestedCust, ['no_hp', 'telp', 'hp', 'phone']) : undefined) ??
                 ''
             )
               .replace(/[^\d+]/g, '')
               .trim();
             const kasir = decodeHtmlText(
-              pickFirstRaw(trx, ['pegawai_nama', 'kasir_nama', 'user_nama', 'kasir', 'created_by_name']) ??
-                pickByPattern(trx, /kasir|cashier|created_by_nam|user_nam/i, /id/i) ??
-                ''
+              pickFirstRaw(trx, ['pegawai_nama', 'kasir_nama', 'user_nama', 'kasir']) ?? ''
             );
             const pembayaran = decodeHtmlText(
-              pickFirstRaw(trx, ['pembayaran_nama', 'payment_name', 'pembayaran', 'metode_pembayaran', 'payment']) ??
-                pickByPattern(trx, /pembayaran|payment/i, /id|total|nominal|status/i) ??
-                ''
+              pickFirstRaw(trx, ['pembayaran_nama', 'jenis_pembayaran', 'payment_name', 'pembayaran']) ?? ''
             );
             const promoNama = decodeHtmlText(
-              pickFirstRaw(trx, ['promo_nama', 'nama_promo', 'voucher_nama', 'promo']) ?? ''
+              pickFirstRaw(trx, ['service_voc_name', 'service_voc_kode', 'promo_nama', 'nama_promo', 'voucher_nama']) ??
+                ''
             );
+            const voidDesc = decodeHtmlText(trx.void_desc || '');
             const waktu = String(
-              pickFirstRaw(trx, ['service_tgl', 'tanggal', 'created_at', 'tgl_transaksi']) ?? ''
+              trx.service_create && trx.service_jam
+                ? `${trx.service_create} ${trx.service_jam}`
+                : pickFirstRaw(trx, ['service_create', 'service_tgl', 'tanggal', 'created_at']) ?? ''
             ).trim();
 
             const trxKey = `${cleanBranchName.toLowerCase()}__${noInvoice.toLowerCase()}`;
@@ -1140,6 +1080,8 @@ export async function runKlutoSync(options = {}) {
               waktu,
               cabang: cleanBranchName,
               status: isVoid ? 'void' : 'valid',
+              void_desc: voidDesc,
+              void_nominal: voidNominal,
               total_harga: totalHarga,
               charge_fee: chargeFee,
               total_potongan: totalPotongan,
@@ -1149,6 +1091,7 @@ export async function runKlutoSync(options = {}) {
               point_used: pointUsed,
               belum_bayar: belumBayar,
               pembayaran,
+              cust_id: trx.cust_id ? String(trx.cust_id) : '',
               customer_nama: customerNama,
               customer_hp: customerHp,
               kunjungan,

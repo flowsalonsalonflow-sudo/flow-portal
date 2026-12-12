@@ -383,9 +383,9 @@ export function createRadarManager(dataDir) {
 
       if (t.status === 'void') {
         voidCount++;
-        const vVal = rowSubtotal;
-        totalSubtotal += vVal;
-        bStat.subtotal += vVal;
+        const vVal = Math.abs(Number(t.void_nominal || t.total_harga || t.total_bayar || 0));
+        totalSubtotal += rowSubtotal;
+        bStat.subtotal += rowSubtotal;
         voidTotal += vVal;
         bStat.voidCount++;
         bStat.voidTotal += vVal;
@@ -397,6 +397,7 @@ export function createRadarManager(dataDir) {
           cabang: cab,
           customer_nama: t.customer_nama || '-',
           kasir: t.kasir || '-',
+          void_desc: t.void_desc || '',
           total_harga: vVal,
           itemsSummary: items.map((it) => `${it.nama}${it.qty > 1 ? ` x${it.qty}` : ''}`).join(', ') || '-'
         });
@@ -1090,6 +1091,8 @@ export function createRadarManager(dataDir) {
 function getCustomerKey(trx) {
   const hp = normalizeIndoWaPhone(trx.customer_hp);
   if (hp && hp.length >= 9) return `hp:${hp}`;
+  const cid = String(trx.cust_id || '').trim();
+  if (cid && cid !== '0') return `id:${cid}`;
   const nm = String(trx.customer_nama || '')
     .toLowerCase()
     .replace(/\s+/g, ' ')

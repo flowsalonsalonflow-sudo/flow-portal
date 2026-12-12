@@ -1286,8 +1286,15 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
                         <td className="py-2.5 pr-3 font-mono text-rose-300 whitespace-nowrap">{v.no_invoice}</td>
                         <td className="py-2.5 pr-3 text-white/80 whitespace-nowrap">{v.cabang}</td>
                         <td className="py-2.5 pr-3 text-white/80 whitespace-nowrap">{v.kasir}</td>
-                        <td className="py-2.5 pr-3 text-white/65 max-w-[260px] truncate">
-                          <span className="text-white">{v.customer_nama}</span> — {v.itemsSummary}
+                        <td className="py-2.5 pr-3 text-white/65 max-w-[280px]">
+                          <div className="truncate">
+                            <span className="text-white">{v.customer_nama}</span> — {v.itemsSummary}
+                          </div>
+                          {v.void_desc && (
+                            <div className="text-[10px] text-rose-300/80 truncate mt-0.5">
+                              Alasan: {v.void_desc}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 text-right font-mono tabular-nums text-rose-400 font-medium whitespace-nowrap">
                           {fmtRp(v.total_harga)}

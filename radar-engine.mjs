@@ -308,6 +308,7 @@ export function createRadarManager(dataDir) {
     const branchMap = new Map();
     const paymentMap = new Map();
     const menuMap = new Map();
+    const staffRetentionMap = new Map();
 
     // Tracking transaksi promo vs non-promo untuk mengukur efek upsell (AOV)
     let nonPromoCount = 0;
@@ -439,12 +440,48 @@ export function createRadarManager(dataDir) {
         }
       }
       const isNewCustomer = visitStatus === 'Baru';
+      const isRepeatCustomer = visitStatus === 'Kembali';
       if (isNewCustomer) {
         customerBaruCount++;
         bStat.customerBaru++;
-      } else if (visitStatus === 'Kembali') {
+      } else if (isRepeatCustomer) {
         customerRepeatCount++;
         bStat.customerRepeat++;
+      }
+
+      // Retensi / Pelanggan Repeat per Karyawan (dari nama terapis di item transaksi)
+      const trxCustKey = getCustomerKey(t) || `inv:${t.no_invoice || ''}`;
+      const staffInTrx = new Set();
+      for (const it of items) {
+        const rawT = String(it.terapis || '').trim();
+        if (!rawT || /^[-—–]+$/.test(rawT)) continue;
+        for (const part of rawT.split(/[,;&]+/)) {
+          const cleanNm = part.replace(/\s*\([^)]*\)\s*/g, '').replace(/\s+/g, ' ').trim();
+          if (cleanNm && cleanNm.length >= 2) staffInTrx.add(cleanNm);
+        }
+      }
+      for (const staffNm of staffInTrx) {
+        const sKey = staffNm.toLowerCase();
+        if (!staffRetentionMap.has(sKey)) {
+          staffRetentionMap.set(sKey, {
+            nama: staffNm,
+            normNama: sKey,
+            totalTrx: 0,
+            repeatTrx: 0,
+            newTrx: 0,
+            uniqueCustomers: new Set(),
+            repeatCustomers: new Set()
+          });
+        }
+        const sr = staffRetentionMap.get(sKey);
+        sr.totalTrx += 1;
+        sr.uniqueCustomers.add(trxCustKey);
+        if (isRepeatCustomer) {
+          sr.repeatTrx += 1;
+          sr.repeatCustomers.add(trxCustKey);
+        } else if (isNewCustomer) {
+          sr.newTrx += 1;
+        }
       }
 
       // Metode Pembayaran
@@ -752,6 +789,23 @@ export function createRadarManager(dataDir) {
       allTrx.length > 0 && minStoredDate && maxStoredDate && minStoredDate <= startISO && maxStoredDate >= endISO
     );
 
+    const staffRetention = Array.from(staffRetentionMap.values())
+      .map((sr) => {
+        const knownVisits = sr.repeatTrx + sr.newTrx;
+        const repeatRate = knownVisits > 0 ? (sr.repeatTrx / knownVisits) * 100 : 0;
+        return {
+          nama: sr.nama,
+          normNama: sr.normNama,
+          totalTrx: sr.totalTrx,
+          repeatTrx: sr.repeatTrx,
+          newTrx: sr.newTrx,
+          uniqueCustomers: sr.uniqueCustomers.size,
+          repeatCustomers: sr.repeatCustomers.size,
+          repeatRate: Number(repeatRate.toFixed(1))
+        };
+      })
+      .sort((a, b) => b.totalTrx - a.totalTrx);
+
     return {
       status: 'sukses',
       meta: {
@@ -800,6 +854,7 @@ export function createRadarManager(dataDir) {
       paymentBreakdown,
       voidList: voidList.slice(0, 100),
       menuPerformance,
+      staffRetention,
       promoRadar: {
         activePromos: activePromos.filter((p) => p.isActive).slice(0, 60),
         activePackages: activePackages.filter((pk) => pk.isActive).slice(0, 60),

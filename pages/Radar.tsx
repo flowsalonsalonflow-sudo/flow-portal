@@ -531,31 +531,65 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
           }
         }
 
+        const activeKlutoDates = new Set<string>();
+        for (const ik of ikList) {
+          const cab = normalizeBranchClient(ik.cabang || ik.Cabang || fallbackBranch);
+          if (branch !== 'Semua' && cab.toLowerCase() !== branch.toLowerCase()) continue;
+          const dk = getDateKey(ik.tanggalISO || ik.tanggal);
+          if (dk && dk !== 'all') activeKlutoDates.add(dk);
+        }
+
         const absInfo = absenByPerson.get(nama.toLowerCase()) || {
           hadir: Number(row.hadir || row.hari_masuk_manual || 0),
           telat: Number(row.telat || 0)
         };
+        const effectiveDays = Math.max(absInfo.hadir, activeKlutoDates.size, 1);
 
         const divLow = jabatan.toLowerCase();
         let divisi = 'Lainnya';
         if (divLow.includes('stylist')) divisi = 'Stylist';
         else if (divLow.includes('therapist') || divLow.includes('terapis')) divisi = 'Therapist';
         else if (divLow.includes('kasir') || divLow.includes('admin')) divisi = 'Kasir';
-        else if (divLow.includes('manager')) divisi = 'Manager';
+        else if (divLow.includes('manager') || divLow.includes('supervisor')) divisi = 'Manager';
+        else if (divLow.includes('cuci') || divLow.includes('parkir') || divLow.includes('ob') || divLow.includes('cleaning')) {
+          divisi = 'Support';
+        }
+
+        const isNonOmset =
+          divisi === 'Kasir' ||
+          divisi === 'Manager' ||
+          divisi === 'Support' ||
+          (tipeGaji !== 'Reguler' && totalOmset === 0);
 
         const rasio = totalOmset > 0 ? (gajiAktual / totalOmset) * 100 : 0;
         const multiplier = gajiAktual > 0 ? totalOmset / gajiAktual : 0;
         const margin = totalOmset - gajiAktual;
+        const omsetPerHari = totalOmset > 0 ? Math.round(totalOmset / effectiveDays) : 0;
+
+        // Cocokkan data Retensi Pelanggan Repeat dari transaksi Radar Kluto
+        const empNorm = nama.toLowerCase().replace(/\s+/g, ' ').trim();
+        const retentionList = Array.isArray(radarData?.staffRetention) ? radarData.staffRetention : [];
+        const matchedRet = retentionList.find((sr: any) => {
+          const sn = String(sr?.normNama || '').trim();
+          if (!sn) return false;
+          if (sn === empNorm) return true;
+          if (empNorm.length >= 4 && sn.length >= 4 && (sn.includes(empNorm) || empNorm.includes(sn))) return true;
+          return false;
+        });
+        const repeatRate = Number(matchedRet?.repeatRate || 0);
+        const retentionKnownTrx = Number(matchedRet?.repeatTrx || 0) + Number(matchedRet?.newTrx || 0);
 
         return {
           nama,
           jabatan,
           divisi,
+          isNonOmset,
           tipeGaji,
           cabang: displayBranch,
           omsetLayanan,
           omsetProduk,
           totalOmset,
+          omsetPerHari,
           gajiAktual,
           margin,
           rasio,
@@ -563,7 +597,10 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
           jmlLayanan,
           jmlProduk,
           hadir: absInfo.hadir,
-          telat: absInfo.telat
+          effectiveDays,
+          telat: absInfo.telat,
+          repeatRate,
+          retentionKnownTrx
         };
       })
       .filter((e): e is NonNullable<typeof e> => Boolean(e));
@@ -595,26 +632,77 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
     const totalGajiAll = activeEmployees.reduce((s, e) => s + e.gajiAktual, 0);
     const rasioAll = totalOmsetAll > 0 ? (totalGajiAll / totalOmsetAll) * 100 : 0;
 
-    // Score calculation per filtered division
-    const divFiltered = activeEmployees.filter(
+    // Patokan P90 (rata-rata Top 2–3 di divisi) agar 1 superstar outlier tidak menjatuhkan skor staf bagus lainnya
+    const getTopBenchmark = (values: number[]) => {
+      const pos = values.filter((v) => v > 0).sort((a, b) => b - a);
+      if (pos.length === 0) return 1;
+      if (pos.length <= 2) return pos[0];
+      const topN = Math.min(3, Math.max(2, Math.ceil(pos.length * 0.15)));
+      const avg = pos.slice(0, topN).reduce((s, v) => s + v, 0) / topN;
+      return Math.max(avg, 1);
+    };
+
+    const omsetEmployees = activeEmployees.filter((e) => !e.isNonOmset);
+    const supportEmployees = activeEmployees.filter((e) => e.isNonOmset);
+
+    const divFiltered = omsetEmployees.filter(
       (e) => divisionFilter === 'Semua' || e.divisi === divisionFilter
     );
-    const maxOmset = Math.max(...divFiltered.map((e) => e.totalOmset), 1);
-    const maxMult = Math.max(...divFiltered.map((e) => e.multiplier), 1);
-    const maxVol = Math.max(...divFiltered.map((e) => e.jmlLayanan + e.jmlProduk * 2), 1);
-    const maxHadir = Math.max(...divFiltered.map((e) => e.hadir), 1);
+
+    const hasRetentionData = divFiltered.some((e) => e.retentionKnownTrx > 0);
+    const wOmset = hasRetentionData ? 35 : 45;
+    const wMargin = 20;
+    const wDaily = 15;
+    const wRetention = hasRetentionData ? 10 : 0;
+    const wProduk = 10;
+    const wDisiplin = 10;
+
+    const benchOmset = getTopBenchmark(divFiltered.map((e) => e.totalOmset));
+    const benchMargin = getTopBenchmark(divFiltered.map((e) => Math.max(0, e.margin)));
+    const benchDaily = getTopBenchmark(divFiltered.map((e) => e.omsetPerHari));
+    const benchProduk = getTopBenchmark(divFiltered.map((e) => e.omsetProduk));
 
     const ranked = divFiltered
       .map((e) => {
-        const sOmset = (e.totalOmset / maxOmset) * 40;
-        const sEff = (Math.min(e.multiplier, maxMult) / maxMult) * 25;
-        const sVol = ((e.jmlLayanan + e.jmlProduk * 2) / maxVol) * 20;
-        const disciplineRatio = e.hadir > 0 ? Math.max(0, 1 - e.telat / Math.max(e.hadir, 1)) : 0.7;
-        const sAbsen = (e.hadir / maxHadir) * disciplineRatio * 15;
-        const score = Math.round(Math.min(100, sOmset + sEff + sVol + sAbsen));
-        return { ...e, score };
+        const sOmset = Math.min(1, e.totalOmset / benchOmset) * wOmset;
+        const sMargin = Math.min(1, Math.max(0, e.margin) / benchMargin) * wMargin;
+        const sDaily = Math.min(1, e.omsetPerHari / benchDaily) * wDaily;
+        const sRetention = hasRetentionData
+          ? (e.retentionKnownTrx > 0 ? Math.min(1, e.repeatRate / 70) : 0.5) * wRetention
+          : 0;
+        const sProduk = e.omsetProduk > 0 ? Math.min(1, e.omsetProduk / benchProduk) * wProduk : 0;
+        // 22 hari aktif/bulan = kehadiran penuh (tidak menghukum staf yang mengambil jatah libur resmi 4–8 hr/bln)
+        const presenceFactor = Math.min(1, e.effectiveDays / 22);
+        const punctualityFactor = Math.max(0.3, 1 - e.telat * 0.08);
+        const sDisiplin = presenceFactor * punctualityFactor * wDisiplin;
+
+        const score = Math.round(Math.min(100, sOmset + sMargin + sDaily + sRetention + sProduk + sDisiplin));
+        const tier: 'Bintang' | 'Solid' | 'Evaluasi' =
+          score >= 82 ? 'Bintang' : score >= 62 ? 'Solid' : 'Evaluasi';
+        return {
+          ...e,
+          score,
+          tier,
+          breakdown: {
+            omset: Math.round(sOmset),
+            margin: Math.round(sMargin),
+            daily: Math.round(sDaily),
+            retention: Math.round(sRetention),
+            produk: Math.round(sProduk),
+            disiplin: Math.round(sDisiplin)
+          }
+        };
       })
-      .sort((a, b) => b.score - a.score || b.totalOmset - a.totalOmset);
+      .sort((a, b) => b.score - a.score || b.totalOmset - a.totalOmset || b.margin - a.margin);
+
+    const supportRanked = supportEmployees
+      .map((e) => {
+        const presenceFactor = Math.min(1, e.effectiveDays / 22);
+        const punctualityFactor = Math.max(0.3, 1 - e.telat * 0.08);
+        const disiplinScore = Math.round(presenceFactor * punctualityFactor * 100);
+        return { ...e, disiplinScore };
+      })
+      .sort((a, b) => b.disiplinScore - a.disiplinScore || b.effectiveDays - a.effectiveDays);
 
     return {
       employees: activeEmployees,
@@ -623,9 +711,20 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
       totalGajiAll,
       marginAll: totalOmsetAll - totalGajiAll,
       rasioAll,
-      ranked
+      ranked,
+      supportRanked,
+      hasRetentionData,
+      weights: { wOmset, wMargin, wDaily, wRetention, wProduk, wDisiplin }
     };
-  }, [salaryRows, historyData, activePayrollMonth, branch, divisionFilter, radarData?.branchBreakdown]);
+  }, [
+    salaryRows,
+    historyData,
+    activePayrollMonth,
+    branch,
+    divisionFilter,
+    radarData?.branchBreakdown,
+    radarData?.staffRetention
+  ]);
 
   const availableBranches: string[] = radarData?.meta?.availableBranches || ['Semua', 'Pagebangan', 'Cibeber', 'Serang'];
   const kpis = radarData?.kpis || {
@@ -1644,14 +1743,15 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
       {activeTab === 'ranking_tim' && (
         <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 bg-[#041b16]/85 border border-white/10 rounded-2xl p-4">
-            <div>
-              <h3 className="text-sm font-semibold text-white">Ranking Kinerja Karyawan ({activePayrollMonth})</h3>
-              <p className="text-[11px] text-white/50">
-                Skor objektif: Omset 40% • Efisiensi Omset/Gaji 25% • Volume Layanan & Produk 20% • Disiplin Absensi 15%
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-white">Ranking Kinerja Tim Penghasil Omset ({activePayrollMonth})</h3>
+              <p className="text-[11px] text-white/55">
+                Bebas bias Qty (Coloring vs Cuci adil) • Patokan P90 per divisi: Omset {teamAnalytics.weights.wOmset}% • Margin {teamAnalytics.weights.wMargin}% • Omset/Hari {teamAnalytics.weights.wDaily}%
+                {teamAnalytics.hasRetentionData ? ` • Repeat ${teamAnalytics.weights.wRetention}%` : ''} • Produk {teamAnalytics.weights.wProduk}% • Disiplin {teamAnalytics.weights.wDisiplin}%
               </p>
             </div>
             <div className="flex items-center gap-1.5 flex-wrap">
-              {['Semua', 'Stylist', 'Therapist', 'Kasir', 'Lainnya'].map((d) => (
+              {['Semua', 'Stylist', 'Therapist', 'Lainnya'].map((d) => (
                 <button
                   key={d}
                   type="button"
@@ -1674,14 +1774,16 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
               {teamAnalytics.ranked.slice(0, 3).map((emp, idx) => (
                 <div
                   key={`podium-${emp.nama}-${idx}`}
-                  className={`border rounded-2xl p-4 space-y-2 ${
+                  className={`border rounded-2xl p-4 space-y-2.5 ${
                     idx === 0
                       ? 'bg-emerald-500/10 border-emerald-400/40'
                       : 'bg-[#041b16]/85 border-white/10'
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-mono font-semibold text-emerald-400">#{idx + 1}</span>
+                    <span className="text-xs font-mono font-semibold text-emerald-400">
+                      #{idx + 1} • {emp.tier}
+                    </span>
                     <span className="text-lg font-mono font-bold text-white tabular-nums">{emp.score}/100</span>
                   </div>
                   <div>
@@ -1690,14 +1792,20 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
                       {emp.jabatan} • {emp.cabang}
                     </p>
                   </div>
-                  <div className="pt-2 border-t border-white/10 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
+                  <div className="pt-2 border-t border-white/10 grid grid-cols-3 gap-2 text-[11px] font-mono tabular-nums">
                     <div>
                       <span className="text-white/40 block text-[10px]">Omset</span>
                       <span className="text-emerald-300">{fmtShortRp(emp.totalOmset)}</span>
                     </div>
+                    <div>
+                      <span className="text-white/40 block text-[10px]">Omset/Hr</span>
+                      <span className="text-white">{fmtShortRp(emp.omsetPerHari)}</span>
+                    </div>
                     <div className="text-right">
-                      <span className="text-white/40 block text-[10px]">Efisiensi</span>
-                      <span className="text-white">{emp.multiplier.toFixed(1)}x gaji</span>
+                      <span className="text-white/40 block text-[10px]">Margin</span>
+                      <span className={emp.margin >= 0 ? 'text-emerald-200' : 'text-rose-400'}>
+                        {fmtShortRp(emp.margin)}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -1714,11 +1822,12 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
                     <th className="py-2.5 pr-3">#</th>
                     <th className="py-2.5 pr-3">Nama & Divisi</th>
                     <th className="py-2.5 pr-3">Cabang</th>
-                    <th className="py-2.5 pr-3 text-right">Omset</th>
-                    <th className="py-2.5 pr-3 text-right">Efisiensi</th>
-                    <th className="py-2.5 pr-3 text-right">Lay / Prod</th>
-                    <th className="py-2.5 pr-3 text-right">Hadir / Telat</th>
-                    <th className="py-2.5 text-right">Skor</th>
+                    <th className="py-2.5 pr-3 text-right">Omset & /Hari</th>
+                    <th className="py-2.5 pr-3 text-right">Margin Bersih</th>
+                    <th className="py-2.5 pr-3 text-right">Produk</th>
+                    {teamAnalytics.hasRetentionData && <th className="py-2.5 pr-3 text-right">Repeat</th>}
+                    <th className="py-2.5 pr-3 text-right">Disiplin</th>
+                    <th className="py-2.5 text-right">Skor & Rincian</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
@@ -1726,31 +1835,68 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
                     <tr key={`${emp.nama}-${idx}`} className="hover:bg-white/[0.02]">
                       <td className="py-2.5 pr-3 font-mono text-white/50">{idx + 1}</td>
                       <td className="py-2.5 pr-3">
-                        <div className="font-medium text-white">{emp.nama}</div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium text-white">{emp.nama}</span>
+                          <span
+                            className={`text-[10px] font-medium ${
+                              emp.tier === 'Bintang'
+                                ? 'text-emerald-400'
+                                : emp.tier === 'Solid'
+                                ? 'text-sky-300'
+                                : 'text-amber-400'
+                            }`}
+                          >
+                            {emp.tier}
+                          </span>
+                        </div>
                         <div className="text-[10px] text-white/45">{emp.jabatan}</div>
                       </td>
                       <td className="py-2.5 pr-3 text-white/75">{emp.cabang}</td>
-                      <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-emerald-400">
-                        {fmtRp(emp.totalOmset)}
+                      <td className="py-2.5 pr-3 text-right font-mono tabular-nums">
+                        <div className="text-emerald-400 font-medium">{fmtRp(emp.totalOmset)}</div>
+                        <div className="text-[10px] text-white/45">{fmtShortRp(emp.omsetPerHari)}/hr</div>
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-white/80">
-                        {emp.multiplier.toFixed(2)}x
+                      <td
+                        className={`py-2.5 pr-3 text-right font-mono tabular-nums ${
+                          emp.margin >= 0 ? 'text-white/85' : 'text-rose-400'
+                        }`}
+                      >
+                        {fmtRp(emp.margin)}
                       </td>
                       <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-white/75">
-                        {emp.jmlLayanan} / {emp.jmlProduk}
+                        {fmtShortRp(emp.omsetProduk)}
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-white/75">
-                        {emp.hadir} hr{' '}
+                      {teamAnalytics.hasRetentionData && (
+                        <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-white/80">
+                          {emp.retentionKnownTrx > 0 ? `${emp.repeatRate}%` : '-'}
+                        </td>
+                      )}
+                      <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-white/75 whitespace-nowrap">
+                        {emp.effectiveDays} hr{' '}
                         {emp.telat > 0 && <span className="text-amber-400">({emp.telat} tlt)</span>}
                       </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums font-semibold text-emerald-300">
-                        {emp.score}
+                      <td className="py-2.5 text-right font-mono tabular-nums">
+                        <div
+                          className={`font-semibold ${
+                            emp.tier === 'Bintang'
+                              ? 'text-emerald-300'
+                              : emp.tier === 'Solid'
+                              ? 'text-sky-300'
+                              : 'text-amber-300'
+                          }`}
+                        >
+                          {emp.score}
+                        </div>
+                        <div className="text-[9px] text-white/40 whitespace-nowrap">
+                          O:{emp.breakdown.omset} M:{emp.breakdown.margin} H:{emp.breakdown.daily}
+                          {teamAnalytics.hasRetentionData ? ` R:${emp.breakdown.retention}` : ''} P:{emp.breakdown.produk} D:{emp.breakdown.disiplin}
+                        </div>
                       </td>
                     </tr>
                   ))}
                   {teamAnalytics.ranked.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-white/40">
+                      <td colSpan={teamAnalytics.hasRetentionData ? 9 : 8} className="py-8 text-center text-white/40">
                         {loadingPayroll ? 'Memuat ranking karyawan...' : 'Tidak ada data karyawan di filter ini.'}
                       </td>
                     </tr>
@@ -1759,6 +1905,49 @@ export const Radar: React.FC<RadarProps> = ({ user }) => {
               </table>
             </div>
           </div>
+
+          {/* Separate Support / Non-Omset Team Section */}
+          {teamAnalytics.supportRanked.length > 0 && (
+            <div className="bg-[#041b16]/85 border border-white/10 rounded-2xl p-5 space-y-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white">Tim Support / Non-Omset (Kasir, Cuci, Parkir, Manager)</h3>
+                <p className="text-[11px] text-white/50">
+                  Dipisahkan dari ranking omset — dievaluasi berdasarkan konsistensi kehadiran & ketepatan waktu.
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-white/10 text-[10px] uppercase tracking-wider text-white/45">
+                      <th className="py-2 pr-3">Nama & Jabatan</th>
+                      <th className="py-2 pr-3">Cabang</th>
+                      <th className="py-2 pr-3">Tipe Gaji</th>
+                      <th className="py-2 pr-3 text-right">Hadir / Telat</th>
+                      <th className="py-2 text-right">Skor Disiplin</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {teamAnalytics.supportRanked.map((emp, idx) => (
+                      <tr key={`sup-${emp.nama}-${idx}`} className="hover:bg-white/[0.02]">
+                        <td className="py-2.5 pr-3">
+                          <div className="font-medium text-white">{emp.nama}</div>
+                          <div className="text-[10px] text-white/45">{emp.jabatan}</div>
+                        </td>
+                        <td className="py-2.5 pr-3 text-white/75">{emp.cabang}</td>
+                        <td className="py-2.5 pr-3 text-white/65">{emp.tipeGaji}</td>
+                        <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-white/75">
+                          {emp.effectiveDays} hr {emp.telat > 0 && <span className="text-amber-400">({emp.telat} tlt)</span>}
+                        </td>
+                        <td className="py-2.5 text-right font-mono tabular-nums font-semibold text-emerald-300">
+                          {emp.disiplinScore}/100
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
